@@ -55,6 +55,15 @@ function makePlayer(id, team, slot, rand) {
     tackleCd: 0,
     stumble: 0,
     holdT: 0,
+    diveT: 0,
+    diveDirY: 0,
+    slideT: 0,
+    slideDirX: 0,
+    slideDirY: 0,
+    celebrateT: 0,
+    goals: 0,
+    savesMade: 0,
+    tacklesWon: 0,
     skin: SKIN_TONES[Math.floor(rand() * SKIN_TONES.length)],
   };
 }
@@ -82,9 +91,20 @@ export function createMatch(options = {}) {
     elapsed: 0,
     score: [0, 0],
     shots: [0, 0],
+    shotsOnTarget: [0, 0],
+    saves: [0, 0],
+    tacklesWon: [0, 0],
+    corners: [0, 0],
     possession: [0, 0],
+    momentum: [0.25, 0.25],
+    momentumSurge: [0, 0],
+    scorers: [],
+    lastScorerId: -1,
+    commentary: 'The rooftop crowd is ready. Kick off when you are.',
+    commentaryT: 4,
+    netShake: [0, 0],
     players,
-    ball: { x: CENTER_X, y: CENTER_Y, vx: 0, vy: 0, owner: -1, angle: 0, lastTouch: -1, trail: [] },
+    ball: { x: CENTER_X, y: CENTER_Y, vx: 0, vy: 0, owner: -1, angle: 0, lastTouch: -1, trail: [], height: 0, vHeight: 0, chipFlight: false },
     controlledId: 4,
     charge: 0,
     lastGoalTeam: -1,
@@ -136,7 +156,26 @@ export function lineUp(match, kickoffTeam) {
 export function startMatch(match) {
   match.score = [0, 0];
   match.shots = [0, 0];
+  match.shotsOnTarget = [0, 0];
+  match.saves = [0, 0];
+  match.tacklesWon = [0, 0];
+  match.corners = [0, 0];
   match.possession = [0, 0];
+  match.momentum = [0.25, 0.25];
+  match.momentumSurge = [0, 0];
+  match.scorers = [];
+  match.lastScorerId = -1;
+  match.netShake = [0, 0];
+  for (const p of match.players) {
+    p.goals = 0;
+    p.savesMade = 0;
+    p.tacklesWon = 0;
+    p.stamina = 1;
+    p.diveT = 0;
+    p.slideT = 0;
+    p.celebrateT = 0;
+  }
+  setCommentary(match, 'Kick off on the rooftop. First to strike sets the tempo.');
   match.timeLeft = match.duration;
   match.elapsed = 0;
   match.charge = 0;
@@ -150,6 +189,37 @@ export function startMatch(match) {
 function goalMouthX(team) {
   // The goal a team attacks.
   return team === 0 ? PITCH.right : PITCH.left;
+}
+
+// The HUD commentary line reacts to the last big moment: goals,
+// saves, posts, tackles and corners all get a call.
+export function setCommentary(match, text) {
+  match.commentary = text;
+  match.commentaryT = 4.5;
+}
+
+// Momentum is a team meter that fills from shots, tackles, saves
+// and goals. A full meter can be spent on a short surge of pace
+// and shot power.
+export function chargeMomentum(match, team, amount) {
+  match.momentum[team] = clamp(match.momentum[team] + amount, 0, 1);
+}
+
+export function activateMomentumSurge(match, team) {
+  if (match.momentum[team] < 0.99 || match.momentumSurge[team] > 0) return false;
+  match.momentum[team] = 0;
+  match.momentumSurge[team] = 4.5;
+  match.events.push('momentum');
+  setCommentary(match, `${TEAMS[team].name} unleash their momentum surge!`);
+  return true;
+}
+
+function momentumSpeedFactor(match, team) {
+  return match.momentumSurge[team] > 0 ? 1.18 : 1;
+}
+
+function momentumShotFactor(match, team) {
+  return match.momentumSurge[team] > 0 ? 1.16 : 1;
 }
 
 function moveToward(p, tx, ty, speed, dt) {
@@ -178,21 +248,69 @@ function integratePlayer(match, p, dt) {
   p.walk += sp * dt * 0.09;
   if (p.tackleCd > 0) p.tackleCd -= dt;
   if (p.stumble > 0) p.stumble -= dt;
+  if (p.diveT > 0) p.diveT -= dt;
+  if (p.slideT > 0) p.slideT -= dt;
+  if (p.celebrateT > 0) p.celebrateT -= dt;
+  // Every player tires at full sprint and recovers at a jog; the
+  // little bar under each shirt shows what is left in the legs.
+  if (sp > 255) p.stamina = clamp(p.stamina - dt * 0.14, 0.15, 1);
+  else p.stamina = clamp(p.stamina + dt * 0.09, 0, 1);
 }
 
-function kickBall(match, p, tx, ty, speed, kind) {
+function kickBall(match, p, tx, ty, speed, kind, lobHeight = 0) {
   const b = match.ball;
   const dx = tx - b.x;
   const dy = ty - b.y;
   const d = Math.hypot(dx, dy) || 1;
-  b.vx = (dx / d) * speed;
-  b.vy = (dy / d) * speed;
+  const boost = kind === 'shot' ? momentumShotFactor(match, p.team) : 1;
+  b.vx = (dx / d) * speed * boost;
+  b.vy = (dy / d) * speed * boost;
   b.owner = -1;
   b.lastTouch = p.team;
+  match.lastKickerId = p.id;
+  b.height = 0;
+  b.vHeight = lobHeight;
+  b.chipFlight = lobHeight > 0;
+  b.isShot = kind === 'shot';
   p.faceX = dx / d;
   p.faceY = dy / d;
-  if (kind === 'shot') match.shots[p.team] += 1;
-  match.events.push(kind === 'shot' ? 'kick' : 'pass');
+  if (kind === 'shot') {
+    match.shots[p.team] += 1;
+    chargeMomentum(match, p.team, 0.16);
+    void ty;
+  }
+  match.events.push(kind === 'shot' ? 'kick' : kind === 'through' ? 'through' : 'pass');
+}
+
+// A through ball is played into the empty grass ahead of the most
+// advanced teammate, so the receiver runs onto it in stride.
+export function playThroughBallIntoSpace(match, p) {
+  const dir = TEAMS[p.team].attackDir;
+  let runner = null;
+  let bestAdvance = -Infinity;
+  for (const q of match.players) {
+    if (q.team !== p.team || q.id === p.id || q.role === 'GK') continue;
+    const advance = (q.x - p.x) * dir - Math.abs(q.y - p.y) * 0.25;
+    if (advance > bestAdvance) {
+      bestAdvance = advance;
+      runner = q;
+    }
+  }
+  if (!runner) return false;
+  const tx = clamp(runner.x + dir * 110 + runner.vx * 0.3, PITCH.left + 24, PITCH.right - 24);
+  const ty = clamp(runner.y + runner.vy * 0.3, PITCH.top + 24, PITCH.bottom - 24);
+  match.passTarget = runner.id;
+  kickBall(match, p, tx, ty, 540, 'through');
+  setCommentary(match, `${TEAMS[p.team].name} slice a through ball into space!`);
+  return true;
+}
+
+// A chip lifts the ball over a keeper who has stepped off the
+// line: slower, arcing, and impossible to catch at full height.
+export function chipShotOverKeeper(match, p, aimX, aimY) {
+  kickBall(match, p, aimX, aimY, 430, 'shot', 330);
+  match.events.push('chip');
+  setCommentary(match, `Number ${p.num} lifts a cheeky chip toward goal!`);
 }
 
 function bestPassTarget(match, p, aimX, aimY) {
@@ -223,16 +341,29 @@ function tryTackle(match, p) {
   const carrier = match.players[b.owner];
   if (carrier.team === p.team) return;
   const d = dist(p.x, p.y, carrier.x, carrier.y);
-  if (d > 40) return;
+  if (d > 46) return;
   p.tackleCd = 0.9;
+  // The challenge is a visible sliding lunge toward the carrier,
+  // whether it wins the ball or slides past into empty grass.
+  p.slideT = 0.42;
+  p.slideDirX = (carrier.x - p.x) / (d || 1);
+  p.slideDirY = (carrier.y - p.y) / (d || 1);
+  p.vx = p.slideDirX * 300;
+  p.vy = p.slideDirY * 300;
   const chance = clamp(1.2 - d / 55, 0.15, 0.92);
   if (match.rand() < chance) {
     b.owner = p.id;
     b.lastTouch = p.team;
     b.vx = 0;
     b.vy = 0;
+    b.height = 0;
+    b.chipFlight = false;
     carrier.stumble = 0.45;
     match.passTarget = -1;
+    p.tacklesWon += 1;
+    match.tacklesWon[p.team] += 1;
+    chargeMomentum(match, p.team, 0.14);
+    setCommentary(match, `Crunching tackle! Number ${p.num} wins it back for ${TEAMS[p.team].name}.`);
     match.events.push('tackle');
     if (p.team === 0) match.controlledId = p.id;
   } else {
@@ -266,15 +397,25 @@ function keeperLogic(match, p, dt) {
   const towardMe = (ownGoalX === PITCH.left && b.vx < -60) || (ownGoalX === PITCH.right && b.vx > 60);
   if (b.owner < 0 && towardMe && ballSpeed > 240) {
     const distToLine = Math.abs(b.x - lineX);
-    const reactRange = 310 * (p.team === 1 ? match.diff.keeperSpeed : 1);
+    const reactRange = 272 * (p.team === 1 ? match.diff.keeperSpeed : 1);
     if (distToLine < reactRange) {
       const t = distToLine / Math.max(60, Math.abs(b.vx));
       targetY = clamp(b.y + b.vy * t, GOAL_TOP - 10, GOAL_BOTTOM + 10);
       targetX = lineX;
-      speedBoost = 1.55;
+      speedBoost = 1.38;
+      // Committing to the shot puts the keeper into a real dive:
+      // the body stretches sideways toward the predicted crossing
+      // point and stays down a beat after the attempt.
+      if (Math.abs(targetY - p.y) > 14) {
+        p.diveT = Math.max(p.diveT, 0.55);
+        p.diveDirY = Math.sign(targetY - p.y);
+      }
     }
   }
-  const kSpeed = KEEPER_SPEED * (p.team === 1 ? match.diff.keeperSpeed : 1) * speedBoost;
+  // A keeper still down from a dive scrambles back up slowly,
+  // which is what makes rebounds dangerous.
+  const downFactor = p.diveT > 0.25 ? 0.5 : 1;
+  const kSpeed = KEEPER_SPEED * (p.team === 1 ? match.diff.keeperSpeed : 1) * speedBoost * downFactor;
   moveToward(p, targetX, targetY, kSpeed, dt);
   // Distribution: a keeper holding the ball rolls it to a defender.
   if (b.owner === p.id) {
@@ -296,12 +437,26 @@ function aiCarrier(match, p, dt) {
   const keeper = match.players[(1 - p.team) * 5];
   const cornerY = keeper.y < CENTER_Y ? GOAL_BOTTOM - 12 : GOAL_TOP + 12;
   const dGoal = dist(p.x, p.y, gx, CENTER_Y);
+  // The AI spends a full momentum meter as soon as it carries
+  // the ball into the attacking half.
+  if (match.momentum[p.team] >= 0.99) activateMomentumSurge(match, p.team);
+  // A keeper stranded off the line invites the chip.
+  const keeperOffLine = Math.abs(keeper.x - TEAMS[keeper.team].goalX) > 30;
+  if (dGoal < 300 && keeperOffLine && match.rand() < dt * 0.5) {
+    chipShotOverKeeper(match, p, gx, cornerY);
+    return;
+  }
+  // Sometimes the carrier slides a through ball instead of
+  // dribbling into the press.
+  if (dGoal > 300 && match.rand() < dt * 0.35) {
+    if (playThroughBallIntoSpace(match, p)) return;
+  }
   // Shoot when in range, more eagerly on higher difficulties.
   // The range is generous so an AI attack actually ends in an
   // attempt instead of dribbling into the press every time.
-  if (dGoal < 345 && match.rand() < dt * 3.4 * match.diff.aiReact + 0.002) {
+  if (dGoal < 345 && match.rand() < dt * 2.3 * match.diff.aiReact + 0.002) {
     const err = (match.rand() - 0.5) * 2 * match.diff.shotError;
-    kickBall(match, p, gx, cornerY + err, 640 + match.rand() * 180, 'shot');
+    kickBall(match, p, gx, cornerY + err, 690 + match.rand() * 200, 'shot');
     return;
   }
   // Pass when a defender closes in.
@@ -326,7 +481,8 @@ function aiCarrier(match, p, dt) {
 
 function aiOutfield(match, p, dt) {
   const b = match.ball;
-  const speed = PLAYER_SPEED * match.diff.aiSpeed;
+  const legs = 0.86 + p.stamina * 0.14;
+  const speed = PLAYER_SPEED * match.diff.aiSpeed * momentumSpeedFactor(match, p.team) * legs;
   const carrier = b.owner >= 0 ? match.players[b.owner] : null;
   // Formation anchor slides with the ball so the team stays compact.
   const shiftX = (b.x - CENTER_X) * 0.2;
@@ -388,8 +544,9 @@ function controlledLogic(match, p, input, dt) {
     p.faceX = adx / al;
     p.faceY = ady / al;
   }
+  if (input.momentumPressed) activateMomentumSurge(match, 0);
   const mag = Math.hypot(input.mx, input.my);
-  let speed = PLAYER_SPEED;
+  let speed = PLAYER_SPEED * momentumSpeedFactor(match, 0);
   if (input.sprint && p.stamina > 0.02 && mag > 0.1) {
     speed = SPRINT_SPEED;
     p.stamina = clamp(p.stamina - dt * 0.32, 0, 1);
@@ -415,6 +572,12 @@ function controlledLogic(match, p, input, dt) {
     if (input.shootReleased) {
       const power = input.powerOverride != null ? input.powerOverride : Math.max(0.25, match.charge);
       kickBall(match, p, input.aimX, input.aimY, 360 + 560 * power, 'shot');
+      match.charge = 0;
+    } else if (input.chipPressed) {
+      chipShotOverKeeper(match, p, input.aimX, input.aimY);
+      match.charge = 0;
+    } else if (input.throughPressed) {
+      playThroughBallIntoSpace(match, p);
       match.charge = 0;
     } else if (input.passPressed) {
       const mate = bestPassTarget(match, p, input.aimX, input.aimY);
@@ -456,10 +619,25 @@ function ballPhysics(match, dt) {
     b.vy = o.vy;
     b.angle += Math.hypot(o.vx, o.vy) * dt * 0.05;
     match.possession[o.team] += dt;
+    // A shot trail must fade even after somebody collects the
+    // ball, or ghost dots hang in midfield.
+    for (const t of b.trail) t.life -= dt;
+    b.trail = b.trail.filter((t) => t.life > 0);
     return;
   }
   b.x += b.vx * dt;
   b.y += b.vy * dt;
+  // A chipped ball arcs: height rises, hangs, then drops back to
+  // the turf, and nobody can control it while it sails overhead.
+  if (b.height > 0 || b.vHeight > 0) {
+    b.height += b.vHeight * dt;
+    b.vHeight -= 620 * dt;
+    if (b.height <= 0) {
+      b.height = 0;
+      b.vHeight = 0;
+      b.chipFlight = false;
+    }
+  }
   const damp = Math.exp(-1.15 * dt);
   b.vx *= damp;
   b.vy *= damp;
@@ -470,9 +648,9 @@ function ballPhysics(match, dt) {
   b.angle += Math.hypot(b.vx, b.vy) * dt * 0.06;
   // Trail for hard shots, kept short and cheap.
   const sp = Math.hypot(b.vx, b.vy);
-  if (sp > 430) {
-    b.trail.push({ x: b.x, y: b.y, life: 0.22 });
-    if (b.trail.length > 14) b.trail.shift();
+  if (sp > 300) {
+    b.trail.push({ x: b.x, y: b.y, life: 0.3 });
+    if (b.trail.length > 20) b.trail.shift();
   }
   for (const t of b.trail) t.life -= dt;
   b.trail = b.trail.filter((t) => t.life > 0);
@@ -491,6 +669,7 @@ function ballPhysics(match, dt) {
       b.vy = (b.vy - 2 * dot * ny) * 0.72;
       b.x = px + nx * (POST_R + BALL_R + 0.5);
       b.y = py + ny * (POST_R + BALL_R + 0.5);
+      setCommentary(match, 'Off the post! The rooftop gasps as it bounces away.');
       match.events.push('post');
     }
   }
@@ -505,9 +684,12 @@ function ballPhysics(match, dt) {
     }
   }
   // Keepers reach farther than outfielders: outstretched gloves
-  // cover a wider circle around the goal line.
-  const reach = nearest && nearest.role === 'GK' ? PLAYER_R + BALL_R + 11 : PLAYER_R + BALL_R + 3;
-  if (nearest && nearestD < reach) {
+  // cover a wider circle around the goal line, and a full dive
+  // stretches that circle farther still. A ball still high on its
+  // chip arc sails over everybody.
+  const diveReach = nearest && nearest.role === 'GK' && nearest.diveT > 0.2 ? 5 : 0;
+  const reach = nearest && nearest.role === 'GK' ? PLAYER_R + BALL_R + 8 + diveReach : PLAYER_R + BALL_R + 3;
+  if (nearest && nearestD < reach && b.height < 26) {
     const speed = Math.hypot(b.vx, b.vy);
     if (nearest.role === 'GK') {
       const towardGoal = (TEAMS[nearest.team].goalX === PITCH.left && b.vx < -40) ||
@@ -515,9 +697,21 @@ function ballPhysics(match, dt) {
       if (speed > 285 && towardGoal) {
         // Parry: push the ball wide and away from goal.
         const dir = TEAMS[nearest.team].attackDir;
-        b.vx = dir * (180 + match.rand() * 160);
-        b.vy = (b.y < CENTER_Y ? -1 : 1) * (120 + match.rand() * 200);
+        // A save made right on the line often spins behind for
+        // a corner; a save farther out clears upfield instead.
+        const nearLine = Math.abs(b.x - TEAMS[nearest.team].goalX) < 78;
+        b.vx = nearLine ? -dir * (50 + match.rand() * 70) : dir * (280 + match.rand() * 190);
+        b.vy = (b.y < CENTER_Y ? -1 : 1) * (nearLine ? 330 + match.rand() * 180 : 210 + match.rand() * 230);
+        if (b.isShot) {
+          match.shotsOnTarget[1 - nearest.team] += 1;
+          nearest.savesMade += 1;
+          match.saves[nearest.team] += 1;
+        }
+        b.isShot = false;
         b.lastTouch = nearest.team;
+        nearest.diveT = Math.max(nearest.diveT, 0.5);
+        chargeMomentum(match, nearest.team, 0.15);
+        setCommentary(match, `What a save! The ${TEAMS[nearest.team].name} keeper flies across goal!`);
         match.events.push('save');
         return;
       }
@@ -525,12 +719,21 @@ function ballPhysics(match, dt) {
       b.lastTouch = nearest.team;
       nearest.holdT = 0;
       match.passTarget = -1;
+      if (towardGoal && speed > 150 && b.isShot) {
+        nearest.savesMade += 1;
+        match.saves[nearest.team] += 1;
+        match.shotsOnTarget[1 - nearest.team] += 1;
+        chargeMomentum(match, nearest.team, 0.1);
+        setCommentary(match, `Held! Safe hands from the ${TEAMS[nearest.team].name} keeper.`);
+      }
+      b.isShot = false;
       match.events.push('catch');
       return;
     }
     if (speed < 360) {
       b.owner = nearest.id;
       b.lastTouch = nearest.team;
+      b.isShot = false;
       match.passTarget = -1;
       if (nearest.team === 0) match.controlledId = nearest.id;
       return;
@@ -567,6 +770,25 @@ function onGoal(match, scoringTeam) {
   match.state = 'goal';
   match.stateT = 2.4;
   match.charge = 0;
+  // Credit the scorer, shake the net that was beaten, and leave
+  // the conceding keeper on the turf after the dive.
+  const scorer = match.players[match.lastKickerId];
+  if (scorer && scorer.team === scoringTeam) {
+    scorer.goals += 1;
+    if (match.ball.isShot) match.shotsOnTarget[scoringTeam] += 1;
+    match.ball.isShot = false;
+    scorer.celebrateT = 2.2;
+    match.lastScorerId = scorer.id;
+    match.scorers.push({ team: scoringTeam, num: scorer.num, clock: Math.round(match.elapsed) });
+    setCommentary(match, `GOAL! Number ${scorer.num} scores for ${TEAMS[scoringTeam].name}!`);
+  } else {
+    match.lastScorerId = -1;
+    setCommentary(match, `GOAL for ${TEAMS[scoringTeam].name}! The net ripples!`);
+  }
+  match.netShake[1 - scoringTeam] = 1;
+  const beatenKeeper = match.players[(1 - scoringTeam) * 5];
+  beatenKeeper.diveT = Math.max(beatenKeeper.diveT, 1.1);
+  chargeMomentum(match, scoringTeam, 0.3);
   spawnConfetti(match, scoringTeam);
   match.events.push('goal', 'whistle', 'cheer');
   // Settle the ball inside the net.
@@ -622,6 +844,8 @@ function checkBounds(match) {
       setupRestart(match, 'goalkick', 0, PITCH.left + 26, CENTER_Y);
     } else {
       const cy = b.y < CENTER_Y ? PITCH.top + 10 : PITCH.bottom - 10;
+      match.corners[1] += 1;
+      setCommentary(match, `Corner to ${TEAMS[1].name}. Everyone up for this one.`);
       setupRestart(match, 'corner', 1, PITCH.left + 12, cy);
     }
     return;
@@ -633,6 +857,8 @@ function checkBounds(match) {
       setupRestart(match, 'goalkick', 1, PITCH.right - 26, CENTER_Y);
     } else {
       const cy = b.y < CENTER_Y ? PITCH.top + 10 : PITCH.bottom - 10;
+      match.corners[0] += 1;
+      setCommentary(match, `Corner to ${TEAMS[0].name}. A chance to load the box.`);
       setupRestart(match, 'corner', 0, PITCH.right - 12, cy);
     }
     return;
@@ -697,11 +923,20 @@ export function stepMatch(match, dt, input) {
   }
   if (match.state === 'goal') {
     match.stateT -= dt;
+    for (let t = 0; t < 2; t++) {
+      if (match.netShake[t] > 0) match.netShake[t] = Math.max(0, match.netShake[t] - dt * 0.55);
+    }
     updateConfetti(match, dt);
     for (const p of match.players) {
       p.walk += dt * (p.team === match.lastGoalTeam ? 9 : 2);
-      p.vx *= 0.9;
-      p.vy *= 0.9;
+      if (p.id === match.lastScorerId) {
+        // The scorer wheels away toward the centre circle with
+        // arms raised instead of drifting into the goal frame.
+        moveToward(p, CENTER_X + (p.x < CENTER_X ? -60 : 60), p.y, 170, dt);
+      } else {
+        p.vx *= 0.9;
+        p.vy *= 0.9;
+      }
       integratePlayer(match, p, dt);
     }
     if (match.stateT <= 0) {
@@ -745,6 +980,11 @@ export function stepMatch(match, dt, input) {
   // Live play.
   match.elapsed += dt;
   match.timeLeft -= dt;
+  for (let t = 0; t < 2; t++) {
+    if (match.momentumSurge[t] > 0) match.momentumSurge[t] -= dt;
+    if (match.netShake[t] > 0) match.netShake[t] = Math.max(0, match.netShake[t] - dt * 0.7);
+  }
+  if (match.commentaryT > 0) match.commentaryT -= dt;
   if (match.timeLeft <= 0) {
     match.timeLeft = 0;
     match.state = 'fulltime';
@@ -785,8 +1025,10 @@ export function autopilotInput(match) {
     aimX: PITCH.right + 10, aimY: cornerY,
     shootHeld: false, shootReleased: false, powerOverride: null,
     passPressed: false, tacklePressed: false, switchPressed: false,
+    throughPressed: false, chipPressed: false, momentumPressed: false,
     sprint: false,
   };
+  if (match.momentum[0] >= 0.99) input.momentumPressed = true;
   if (!me) return input;
   const steer = (tx, ty) => {
     const dx = tx - me.x;
@@ -799,9 +1041,16 @@ export function autopilotInput(match) {
   if (b.owner === me.id) {
     steer(PITCH.right - 40, cornerY);
     const dGoal = dist(me.x, me.y, PITCH.right, CENTER_Y);
-    if (dGoal < 300) {
-      input.shootReleased = true;
-      input.powerOverride = 0.85;
+    const keeperOffLine = Math.abs(keeper.x - PITCH.right) > 34;
+    if (dGoal < 290 && keeperOffLine && match.rand() < 0.01) {
+      input.chipPressed = true;
+    } else if (dGoal < 308) {
+      // Wind the shot up properly: hold to charge, release near
+      // full power, so staged frames can catch the charge live.
+      input.shootHeld = true;
+      if (match.charge >= 0.8) input.shootReleased = true;
+    } else if (me.x > CENTER_X + 40 && match.rand() < 0.005) {
+      input.throughPressed = true;
     } else if (me.x > CENTER_X + 60 && match.rand() < 0.004) {
       input.passPressed = true;
       input.aimX = me.x + 220;
@@ -825,6 +1074,20 @@ export function runSteps(match, steps, inputFn) {
   for (let i = 0; i < steps; i++) {
     stepMatch(match, STEP, inputFn(match));
   }
+}
+
+// Player of the match: goals weigh most, then saves and tackles.
+export function playerOfMatch(match) {
+  let best = null;
+  let bestScore = -1;
+  for (const p of match.players) {
+    const score = p.goals * 5 + p.savesMade * 0.6 + p.tacklesWon * 0.5;
+    if (score > bestScore) {
+      bestScore = score;
+      best = p;
+    }
+  }
+  return best;
 }
 
 export function possessionPct(match) {

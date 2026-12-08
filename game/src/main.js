@@ -3,7 +3,7 @@
 // world, render and audio. With a shot query in the address it
 // instead freezes a staged simulation frame for screenshots.
 
-import { VIEW_W, VIEW_H, DURATIONS, formatClock } from './config.js';
+import { VIEW_W, VIEW_H, DURATIONS, formatClock, PITCH, GOAL_TOP, GOAL_BOTTOM, CENTER_Y } from './config.js';
 import { createMatch, startMatch, stepMatch } from './world.js';
 import { drawScene, menuHit, AGAIN_BTN } from './render.js';
 import { createInput } from './input.js';
@@ -80,8 +80,12 @@ function frameStaged(staged) {
   ui.difficultyIdx = staged.difficultyIdx;
   ui.now = staged.now;
   const me = m.players[m.controlledId];
-  ui.aimX = me ? me.x + 150 : VIEW_W / 2;
-  ui.aimY = me ? me.y - 30 : VIEW_H / 2;
+  const keeper = m.players[5];
+  // Aim the staged frame at the far corner of the SKYLINE goal,
+  // away from the keeper, exactly where the autopilot shoots.
+  ui.aimX = PITCH.right + 6;
+  ui.aimY = keeper && keeper.y < CENTER_Y ? GOAL_BOTTOM - 12 : GOAL_TOP + 12;
+  void me;
   drawScene(ctx, m, ui);
   describe();
   requestAnimationFrame(() => frameStaged(staged));

@@ -15,17 +15,26 @@ with a score, a winner and match statistics.
 ## Features
 
 - A complete match: kickoff countdowns, goals with confetti
-  celebrations, throw-ins, corners, goal kicks, post bounces,
-  keeper catches and parries, tackles that can fail, and a
-  full-time screen with shots and possession.
+  celebrations and a rippling net, throw-ins, corners, goal
+  kicks, post bounces, diving keeper saves, sliding tackles
+  that can fail, and a full-time screen with a goalscorer
+  timeline, full statistics and a player of the match.
 - Two full teams of five: a keeper plus four outfielders each,
   formation AI that shifts with the ball, pressing, support runs,
   dribbling, passing and shooting.
 - Three difficulties (Amateur, Pro, Legend) and three match
   lengths (60, 120 and 180 seconds).
-- Chargeable shots with an aim indicator and a power meter,
-  sprinting with stamina, and player switching.
-- Synthesized WebAudio sound: kicks, passes, tackles, the post,
+- Chargeable shots with a long aim arrow to the target corner
+  and a power meter, through balls into space, chipped shots
+  that arc over the keeper, and a team momentum meter that
+  fills from shots, tackles and saves and can be spent on a
+  surge of pace and shot power.
+- A live commentary line reacts to goals, saves, posts,
+  tackles and corners; every player shows a stamina bar.
+- A floodlit rooftop stadium: light towers, LED boards with
+  both team names, a textured grass pitch and a bobbing crowd.
+- Synthesized WebAudio sound: a looping crowd ambience that
+  swells at big moments, kicks, passes, tackles, the post,
   whistles, goal cheers and UI clicks. No audio files.
 - Pure canvas art with no network requests: every script lives
   under game/ and only system fonts are used.
@@ -36,8 +45,11 @@ with a score, a winner and match statistics.
 - Mouse: aim shots and passes
 - Hold left click or Space, release: shoot (longer hold, harder shot)
 - X or right click: pass to the best-placed teammate
+- Z: through ball into space ahead of the furthest teammate
+- V or F: chip shot that arcs over the keeper
+- E: unleash a momentum surge when the meter is full
 - Shift: sprint (uses stamina)
-- C or L: tackle when defending
+- C or L: sliding tackle when defending
 - Q or Tab: switch controlled player to the nearest teammate
 - P or Escape: pause, R: restart the match, M: mute
 

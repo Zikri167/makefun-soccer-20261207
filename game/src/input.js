@@ -12,7 +12,7 @@ export function createInput(canvas) {
     mouseY: VIEW_H / 2,
     mouseDown: false,
     clicks: [],
-    edges: { shootReleased: false, pass: false, tackle: false, switchP: false },
+    edges: { shootReleased: false, pass: false, tackle: false, switchP: false, through: false, chip: false, momentum: false },
     ui: { pause: false, restart: false, mute: false, confirm: false },
   };
 
@@ -53,6 +53,9 @@ export function createInput(canvas) {
     if (evt.repeat) return;
     keys.add(k);
     if (k === 'x') state.edges.pass = true;
+    if (k === 'z') state.edges.through = true;
+    if (k === 'v' || k === 'f') state.edges.chip = true;
+    if (k === 'e') state.edges.momentum = true;
     if (k === 'c' || k === 'l') state.edges.tackle = true;
     if (k === 'q' || k === 'tab') {
       evt.preventDefault();
@@ -102,12 +105,18 @@ export function createInput(canvas) {
       passPressed: state.edges.pass,
       tacklePressed: state.edges.tackle,
       switchPressed: state.edges.switchP,
+      throughPressed: state.edges.through,
+      chipPressed: state.edges.chip,
+      momentumPressed: state.edges.momentum,
       sprint: keys.has('shift'),
     };
     state.edges.shootReleased = false;
     state.edges.pass = false;
     state.edges.tackle = false;
     state.edges.switchP = false;
+    state.edges.through = false;
+    state.edges.chip = false;
+    state.edges.momentum = false;
     return input;
   }
 

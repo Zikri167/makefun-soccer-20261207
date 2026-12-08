@@ -7,6 +7,7 @@ export function createAudio() {
   let ctx = null;
   let master = null;
   let muted = false;
+  let crowdGain = null;
 
   function ensure() {
     if (ctx) {
@@ -19,7 +20,44 @@ export function createAudio() {
     master = ctx.createGain();
     master.gain.value = muted ? 0 : 0.5;
     master.connect(ctx.destination);
+    startCrowdAmbience();
     return true;
+  }
+
+  // A looping bed of filtered noise sits under the match like a
+  // distant rooftop crowd; big moments swell it briefly.
+  function startCrowdAmbience() {
+    if (!ctx || crowdGain) return;
+    const len = ctx.sampleRate * 2;
+    const buffer = ctx.createBuffer(1, len, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    let last = 0;
+    for (let i = 0; i < len; i++) {
+      const white = Math.random() * 2 - 1;
+      last = (last + 0.03 * white) / 1.03;
+      data[i] = last * 3.2;
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    src.loop = true;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 720;
+    crowdGain = ctx.createGain();
+    crowdGain.gain.value = 0.05;
+    src.connect(filter);
+    filter.connect(crowdGain);
+    crowdGain.connect(master);
+    src.start();
+  }
+
+  function swellCrowd(amount, dur) {
+    if (!ctx || !crowdGain) return;
+    const t = ctx.currentTime;
+    crowdGain.gain.cancelScheduledValues(t);
+    crowdGain.gain.setValueAtTime(crowdGain.gain.value, t);
+    crowdGain.gain.linearRampToValueAtTime(amount, t + dur * 0.3);
+    crowdGain.gain.linearRampToValueAtTime(0.05, t + dur);
   }
 
   function tone(freq, dur, type, gain, slideTo) {
@@ -123,6 +161,19 @@ export function createAudio() {
       case 'cheer':
         noiseBurst(1.8, 0.5, 1100, true);
         noiseBurst(1.2, 0.3, 1900, true);
+        swellCrowd(0.22, 2.4);
+        break;
+      case 'momentum':
+        tone(392, 0.14, 'triangle', 0.22, 523);
+        setTimeout(() => tone(523, 0.14, 'triangle', 0.22, 659), 90);
+        setTimeout(() => tone(659, 0.22, 'triangle', 0.26, 784), 180);
+        swellCrowd(0.14, 1.4);
+        break;
+      case 'chip':
+        tone(520, 0.3, 'sine', 0.2, 880);
+        break;
+      case 'through':
+        noiseBurst(0.16, 0.14, 2400, false);
         break;
       case 'fulltime':
         whistle(true);
