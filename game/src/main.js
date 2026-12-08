@@ -4,8 +4,8 @@
 // instead freezes a staged simulation frame for screenshots.
 
 import { VIEW_W, VIEW_H, DURATIONS, formatClock, PITCH, GOAL_TOP, GOAL_BOTTOM, CENTER_Y } from './config.js';
-import { createMatch, startMatch, stepMatch } from './world.js';
-import { drawScene, menuHit, AGAIN_BTN } from './render.js';
+import { createMatch, startMatch, stepMatch, nextCupStage, isCupChampion } from './world.js';
+import { drawScene, menuHit, AGAIN_BTN, screenToWorld } from './render.js';
 import { createInput } from './input.js';
 import { createAudio } from './audio.js';
 import { stageShot, shotFromQuery } from './shots.js';
@@ -27,17 +27,30 @@ const ui = {
   muted: false,
   durationIdx: 1,
   difficultyIdx: 1,
+  modeIdx: 0,
+  formationIdx: 0,
+  cupStage: 0,
+  cam: null,
+  camSnap: false,
   hover: null,
 };
 
-let match = createMatch({ duration: DURATIONS[ui.durationIdx], difficulty: ui.difficultyIdx, seed: 7 });
-
-function freshMatch() {
-  match = createMatch({
+function matchOptions() {
+  return {
     duration: DURATIONS[ui.durationIdx],
     difficulty: ui.difficultyIdx,
+    mode: ui.modeIdx === 1 ? 'cup' : 'friendly',
+    cupStage: ui.cupStage,
+    formation: ui.formationIdx,
     seed: 7,
-  });
+  };
+}
+
+let match = createMatch(matchOptions());
+
+function freshMatch() {
+  match = createMatch(matchOptions());
+  ui.camSnap = true;
 }
 
 function beginMatch() {
@@ -53,20 +66,33 @@ function describe() {
   if (match.state === 'menu') {
     statusEl.textContent = 'Neon Rooftop Five menu. Choose a match length and difficulty, then press Enter to start.';
   } else if (match.state === 'fulltime') {
-    statusEl.textContent = `Full time. ROOFTOP ${match.score[0]}, SKYLINE ${match.score[1]}. Press Enter to play again.`;
+    statusEl.textContent = `Full time. ${match.teamNames[0]} ${match.score[0]}, ${match.teamNames[1]} ${match.score[1]}. Press Enter to play again.`;
+  } else if (match.state === 'shootout') {
+    statusEl.textContent = `Penalty shootout. ${match.teamNames[0]} ${match.shootout.score[0]}, ${match.teamNames[1]} ${match.shootout.score[1]}.`;
   } else {
-    statusEl.textContent = `ROOFTOP ${match.score[0]}, SKYLINE ${match.score[1]}, clock ${formatClock(match.timeLeft)}.`;
+    statusEl.textContent = `${match.teamNames[0]} ${match.score[0]}, ${match.teamNames[1]} ${match.score[1]}, clock ${formatClock(match.timeLeft)}.`;
   }
 }
 
 function handleMenuAction(action) {
   if (!action) return;
-  if (action.startsWith('duration:')) {
+  if (action.startsWith('mode:')) {
+    ui.modeIdx = Number(action.split(':')[1]);
+    if (ui.modeIdx === 0) ui.cupStage = 0;
+    freshMatch();
+    audio.play('click');
+  } else if (action.startsWith('formation:')) {
+    ui.formationIdx = Number(action.split(':')[1]);
+    freshMatch();
+    audio.play('click');
+  } else if (action.startsWith('duration:')) {
     ui.durationIdx = Number(action.split(':')[1]);
     freshMatch();
     audio.play('click');
   } else if (action.startsWith('difficulty:')) {
-    ui.difficultyIdx = Number(action.split(':')[1]);
+    // In Cup Run the round sets the difficulty, so the buttons
+    // only report the stage strength there.
+    if (ui.modeIdx === 0) ui.difficultyIdx = Number(action.split(':')[1]);
     freshMatch();
     audio.play('click');
   } else if (action === 'start') {
@@ -74,10 +100,25 @@ function handleMenuAction(action) {
   }
 }
 
+// The full-time button walks the Cup Run ladder: advance on a
+// win, retry the round on a loss, start a fresh run as champions.
+function handleFulltimeAgain() {
+  if (match.mode === 'cup') {
+    const next = nextCupStage(match);
+    if (next >= 0) ui.cupStage = next;
+    else if (isCupChampion(match)) ui.cupStage = 0;
+  }
+  beginMatch();
+}
+
 function frameStaged(staged) {
   const m = staged.match;
   ui.durationIdx = staged.durationIdx;
   ui.difficultyIdx = staged.difficultyIdx;
+  ui.modeIdx = staged.modeIdx ?? 0;
+  ui.formationIdx = staged.formationIdx ?? 0;
+  ui.cupStage = staged.cupStage ?? 0;
+  ui.camSnap = true;
   ui.now = staged.now;
   const me = m.players[m.controlledId];
   const keeper = m.players[5];
@@ -122,9 +163,9 @@ if (!stagedQuery) {
         input.state.mouseY >= c.y && input.state.mouseY <= c.y + c.h;
       ui.hover = inside ? 'again' : null;
       for (const click of input.takeClicks()) {
-        if (click.x >= c.x && click.x <= c.x + c.w && click.y >= c.y && click.y <= c.y + c.h) beginMatch();
+        if (click.x >= c.x && click.x <= c.x + c.w && click.y >= c.y && click.y <= c.y + c.h) handleFulltimeAgain();
       }
-      if (uiEvents.confirm || uiEvents.restart) beginMatch();
+      if (uiEvents.confirm || uiEvents.restart) handleFulltimeAgain();
     } else {
       ui.hover = null;
       input.takeClicks();
@@ -137,6 +178,11 @@ if (!stagedQuery) {
       let guard = 0;
       while (acc >= STEP && guard < 6) {
         const inp = input.poll();
+        // The mouse reports screen pixels; convert the aim point
+        // through the broadcast camera into pitch coordinates.
+        const worldAim = screenToWorld(ui, inp.aimX, inp.aimY);
+        inp.aimX = worldAim.x;
+        inp.aimY = worldAim.y;
         ui.aimX = inp.aimX;
         ui.aimY = inp.aimY;
         stepMatch(match, STEP, inp);

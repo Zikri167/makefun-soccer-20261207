@@ -66,6 +66,87 @@ export const FORMATION = [
   { role: 'ST', fx: 0.46, fy: 0.5, num: 9 },
 ];
 
+// Three pickable formations for the player's team, chosen on the
+// menu before kickoff. BALANCED is the classic 2-1-1, ATTACK trades
+// a defender for a second midfielder who plays high (1-2-1), and
+// DEFENSIVE parks three defenders in front of the keeper (3-0-1)
+// and breaks with a lone striker.
+export const FORMATIONS = [
+  {
+    name: 'BALANCED',
+    shape: '2-1-1',
+    slots: FORMATION,
+  },
+  {
+    name: 'ATTACK',
+    shape: '1-2-1',
+    slots: [
+      { role: 'GK', fx: 0.045, fy: 0.5, num: 1 },
+      { role: 'DF', fx: 0.18, fy: 0.5, num: 4 },
+      { role: 'MF', fx: 0.36, fy: 0.24, num: 8 },
+      { role: 'MF', fx: 0.38, fy: 0.76, num: 10 },
+      { role: 'ST', fx: 0.47, fy: 0.5, num: 9 },
+    ],
+  },
+  {
+    name: 'DEFENSIVE',
+    shape: '3-0-1',
+    slots: [
+      { role: 'GK', fx: 0.045, fy: 0.5, num: 1 },
+      { role: 'DF', fx: 0.17, fy: 0.2, num: 4 },
+      { role: 'DF', fx: 0.15, fy: 0.5, num: 6 },
+      { role: 'DF', fx: 0.17, fy: 0.8, num: 5 },
+      { role: 'ST', fx: 0.44, fy: 0.5, num: 9 },
+    ],
+  },
+];
+
+// Named squads with a rating per player. Ratings are shown on the
+// menu cards and the nameplates, and they nudge pace, shot
+// accuracy and keeper reach in the simulation, so the star
+// striker really is the one you want on the end of a chance.
+// Hair styles: 0 crop, 1 mohawk, 2 long, 3 bald shine.
+export const SQUADS = [
+  [
+    { name: 'KAI', rating: 84, hair: 0, boots: '#ffe74c' },
+    { name: 'MARCO', rating: 82, hair: 1, boots: '#f4fbff' },
+    { name: 'LEO', rating: 80, hair: 2, boots: '#ff9f43' },
+    { name: 'RICO', rating: 86, hair: 0, boots: '#7bf1d3' },
+    { name: 'ZAIN', rating: 88, hair: 1, boots: '#ff6b5e' },
+  ],
+  [
+    { name: 'OTTO', rating: 83, hair: 3, boots: '#b388ff' },
+    { name: 'HUGO', rating: 81, hair: 2, boots: '#f4fbff' },
+    { name: 'IVAN', rating: 82, hair: 0, boots: '#ffd23f' },
+    { name: 'PABLO', rating: 85, hair: 2, boots: '#ff9f43' },
+    { name: 'DARIO', rating: 87, hair: 0, boots: '#ffe74c' },
+  ],
+];
+
+// Cup Run mode: three knockout rounds against a stronger CPU
+// side each time. A drawn cup tie goes to a penalty shootout.
+// The final is played under the floodlights for the trophy.
+export const CUP_STAGES = [
+  { label: 'QUARTER-FINAL', short: 'QF', oppName: 'SKYLINE', oppShort: 'SKY', difficulty: 0 },
+  { label: 'SEMI-FINAL', short: 'SF', oppName: 'NEON CITY', oppShort: 'NEO', difficulty: 1 },
+  { label: 'FINAL', short: 'F', oppName: 'AURORA FC', oppShort: 'AUR', difficulty: 2 },
+];
+
+export const MODES = [
+  { name: 'FRIENDLY', id: 'friendly' },
+  { name: 'CUP RUN', id: 'cup' },
+];
+
+// How big players are drawn relative to their collision radius.
+// The broadcast camera zooms in near the goals, and the kits are
+// drawn at this scale so numbers, names and boots stay readable.
+export const PLAYER_DRAW_SCALE = 1.38;
+
+// A failed sliding tackle can be whistled as a foul: the referee
+// awards a free kick and, on repeat offences, shows a yellow card.
+export const FOUL_CHANCE_ON_WHIFF = 0.38;
+export const FREE_KICK_WALL_DISTANCE = 92;
+
 export const DURATIONS = [60, 120, 180];
 
 export const DIFFICULTIES = [

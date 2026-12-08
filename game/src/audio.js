@@ -145,6 +145,10 @@ export function createAudio() {
       case 'whiff':
         noiseBurst(0.08, 0.08, 1600, false);
         break;
+      case 'foul':
+        noiseBurst(0.14, 0.2, 420, false);
+        tone(110, 0.14, 'triangle', 0.26, 70);
+        break;
       case 'post':
         tone(740, 0.3, 'triangle', 0.25, 690);
         break;

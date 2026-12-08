@@ -5,8 +5,9 @@
 
 import {
   PITCH, CENTER_X, CENTER_Y, GOAL_TOP, GOAL_BOTTOM, GOAL_DEPTH, POST_R,
-  BALL_R, PLAYER_R, TEAMS, FORMATION, DIFFICULTIES,
+  BALL_R, PLAYER_R, TEAMS, FORMATION, FORMATIONS, SQUADS, CUP_STAGES, DIFFICULTIES,
   PLAYER_SPEED, SPRINT_SPEED, KEEPER_SPEED, clamp, dist,
+  FOUL_CHANCE_ON_WHIFF, FREE_KICK_WALL_DISTANCE,
 } from './config.js';
 
 const SKIN_TONES = ['#f2c79b', '#e0a878', '#c68642', '#8d5524', '#ffdbac'];
@@ -25,8 +26,17 @@ function makeRand(seed) {
   };
 }
 
-function formationSpot(team, slot) {
-  const f = FORMATION[slot];
+// The player's team lines up in the formation picked on the menu;
+// the CPU always plays the balanced 2-1-1.
+function formationSlots(match, team) {
+  if (team === 0 && match && FORMATIONS[match.formationIdx]) {
+    return FORMATIONS[match.formationIdx].slots;
+  }
+  return FORMATION;
+}
+
+function formationSpot(match, team, slot) {
+  const f = formationSlots(match, team)[slot];
   const fx = team === 0 ? f.fx : 1 - f.fx;
   return {
     x: PITCH.left + fx * (PITCH.right - PITCH.left),
@@ -34,14 +44,20 @@ function formationSpot(team, slot) {
   };
 }
 
-function makePlayer(id, team, slot, rand) {
-  const spot = formationSpot(team, slot);
+function makePlayer(id, team, slot, rand, match) {
+  const spot = formationSpot(match, team, slot);
+  const slotDef = formationSlots(match, team)[slot];
+  const squad = SQUADS[team][slot];
   return {
     id,
     team,
     slot,
-    role: FORMATION[slot].role,
-    num: FORMATION[slot].num,
+    role: slotDef.role,
+    num: slotDef.num,
+    name: squad.name,
+    rating: squad.rating,
+    hair: squad.hair,
+    boots: squad.boots,
     x: spot.x,
     y: spot.y,
     vx: 0,
@@ -64,25 +80,54 @@ function makePlayer(id, team, slot, rand) {
     goals: 0,
     savesMade: 0,
     tacklesWon: 0,
+    foulsCommitted: 0,
+    yellow: false,
     skin: SKIN_TONES[Math.floor(rand() * SKIN_TONES.length)],
   };
 }
 
+// Ratings bend the physics a little: a higher-rated player runs
+// a touch faster, shoots straighter and, in goal, reaches wider.
+function ratingSpeedFactor(p) {
+  return 1 + (p.rating - 82) * 0.006;
+}
+
+function ratingShotError(p, baseError) {
+  return baseError * clamp(1 - (p.rating - 82) * 0.05, 0.55, 1.3);
+}
+
+// Display name of a team in this match: in Cup Run the CPU side
+// changes identity each round (SKYLINE, then NEON CITY, then
+// AURORA FC in the final).
+export function teamName(match, team) {
+  return match.teamNames[team];
+}
+
+export function teamShort(match, team) {
+  return match.teamShorts[team];
+}
+
 export function createMatch(options = {}) {
   const duration = options.duration || 120;
-  const difficulty = clamp(options.difficulty ?? 1, 0, DIFFICULTIES.length - 1);
+  const mode = options.mode === 'cup' ? 'cup' : 'friendly';
+  const cupStage = clamp(options.cupStage ?? 0, 0, CUP_STAGES.length - 1);
+  // In Cup Run the round sets the difficulty: the quarter-final
+  // is gentle, the final is a Legend-strength AURORA FC.
+  const difficulty = mode === 'cup'
+    ? CUP_STAGES[cupStage].difficulty
+    : clamp(options.difficulty ?? 1, 0, DIFFICULTIES.length - 1);
+  const formationIdx = clamp(options.formation ?? 0, 0, FORMATIONS.length - 1);
   const seed = options.seed ?? 1;
   const rand = makeRand(seed * 2654435761);
-  const players = [];
-  for (let team = 0; team < 2; team++) {
-    for (let slot = 0; slot < 5; slot++) {
-      players.push(makePlayer(team * 5 + slot, team, slot, rand));
-    }
-  }
   const match = {
     rand,
     seed,
     duration,
+    mode,
+    cupStage,
+    formationIdx,
+    teamNames: [TEAMS[0].name, mode === 'cup' ? CUP_STAGES[cupStage].oppName : TEAMS[1].name],
+    teamShorts: [TEAMS[0].short, mode === 'cup' ? CUP_STAGES[cupStage].oppShort : TEAMS[1].short],
     difficulty,
     diff: DIFFICULTIES[difficulty],
     state: 'menu',
@@ -96,6 +141,7 @@ export function createMatch(options = {}) {
     tacklesWon: [0, 0],
     corners: [0, 0],
     possession: [0, 0],
+    fouls: [0, 0],
     momentum: [0.25, 0.25],
     momentumSurge: [0, 0],
     scorers: [],
@@ -103,7 +149,11 @@ export function createMatch(options = {}) {
     commentary: 'The rooftop crowd is ready. Kick off when you are.',
     commentaryT: 4,
     netShake: [0, 0],
-    players,
+    shakeT: 0,
+    saveFlash: null,
+    shootout: null,
+    shootoutWinner: -1,
+    players: [],
     ball: { x: CENTER_X, y: CENTER_Y, vx: 0, vy: 0, owner: -1, angle: 0, lastTouch: -1, trail: [], height: 0, vHeight: 0, chipFlight: false },
     controlledId: 4,
     charge: 0,
@@ -119,17 +169,47 @@ export function createMatch(options = {}) {
     events: [],
     menuT: 0,
   };
+  for (let team = 0; team < 2; team++) {
+    for (let slot = 0; slot < 5; slot++) {
+      match.players.push(makePlayer(team * 5 + slot, team, slot, rand, match));
+    }
+  }
   lineUp(match, 0);
   return match;
+}
+
+// Who won the match, counting a penalty shootout when one was
+// needed: 0, 1, or -1 for a friendly draw.
+export function matchWinner(match) {
+  if (match.shootoutWinner >= 0) return match.shootoutWinner;
+  if (match.score[0] > match.score[1]) return 0;
+  if (match.score[1] > match.score[0]) return 1;
+  return -1;
+}
+
+// Cup Run progression: winning advances to the next round, and
+// winning the final lifts the trophy. Returns the next stage
+// index, or -1 when the run is over (lost, or champions).
+export function nextCupStage(match) {
+  if (match.mode !== 'cup') return -1;
+  if (matchWinner(match) !== 0) return -1;
+  if (match.cupStage >= CUP_STAGES.length - 1) return -1;
+  return match.cupStage + 1;
+}
+
+export function isCupChampion(match) {
+  return match.mode === 'cup' && match.cupStage === CUP_STAGES.length - 1 && matchWinner(match) === 0;
 }
 
 // Both teams to their formation spots; the kickoff team's striker
 // stands over the ball at the centre spot.
 export function lineUp(match, kickoffTeam) {
   for (const p of match.players) {
-    const spot = formationSpot(p.team, p.slot);
+    const spot = formationSpot(match, p.team, p.slot);
     p.x = spot.x;
     p.y = spot.y;
+    p.homeX = spot.x;
+    p.homeY = spot.y;
     p.vx = 0;
     p.vy = 0;
     p.faceX = TEAMS[p.team].attackDir;
@@ -161,21 +241,32 @@ export function startMatch(match) {
   match.tacklesWon = [0, 0];
   match.corners = [0, 0];
   match.possession = [0, 0];
+  match.fouls = [0, 0];
   match.momentum = [0.25, 0.25];
   match.momentumSurge = [0, 0];
   match.scorers = [];
   match.lastScorerId = -1;
   match.netShake = [0, 0];
+  match.shakeT = 0;
+  match.saveFlash = null;
+  match.shootout = null;
+  match.shootoutWinner = -1;
   for (const p of match.players) {
     p.goals = 0;
     p.savesMade = 0;
     p.tacklesWon = 0;
+    p.foulsCommitted = 0;
+    p.yellow = false;
     p.stamina = 1;
     p.diveT = 0;
     p.slideT = 0;
     p.celebrateT = 0;
   }
-  setCommentary(match, 'Kick off on the rooftop. First to strike sets the tempo.');
+  if (match.mode === 'cup') {
+    setCommentary(match, `Cup ${CUP_STAGES[match.cupStage].label}: ROOFTOP vs ${teamName(match, 1)}. Winner advances!`);
+  } else {
+    setCommentary(match, 'Kick off on the rooftop. First to strike sets the tempo.');
+  }
   match.timeLeft = match.duration;
   match.elapsed = 0;
   match.charge = 0;
@@ -210,7 +301,7 @@ export function activateMomentumSurge(match, team) {
   match.momentum[team] = 0;
   match.momentumSurge[team] = 4.5;
   match.events.push('momentum');
-  setCommentary(match, `${TEAMS[team].name} unleash their momentum surge!`);
+  setCommentary(match, `${teamName(match, team)} unleash their momentum surge!`);
   return true;
 }
 
@@ -301,7 +392,7 @@ export function playThroughBallIntoSpace(match, p) {
   const ty = clamp(runner.y + runner.vy * 0.3, PITCH.top + 24, PITCH.bottom - 24);
   match.passTarget = runner.id;
   kickBall(match, p, tx, ty, 540, 'through');
-  setCommentary(match, `${TEAMS[p.team].name} slice a through ball into space!`);
+  setCommentary(match, `${p.name} slices a through ball into space for ${teamName(match, p.team)}!`);
   return true;
 }
 
@@ -310,7 +401,7 @@ export function playThroughBallIntoSpace(match, p) {
 export function chipShotOverKeeper(match, p, aimX, aimY) {
   kickBall(match, p, aimX, aimY, 430, 'shot', 330);
   match.events.push('chip');
-  setCommentary(match, `Number ${p.num} lifts a cheeky chip toward goal!`);
+  setCommentary(match, `${p.name} lifts a cheeky chip over the keeper!`);
 }
 
 function bestPassTarget(match, p, aimX, aimY) {
@@ -363,13 +454,36 @@ function tryTackle(match, p) {
     p.tacklesWon += 1;
     match.tacklesWon[p.team] += 1;
     chargeMomentum(match, p.team, 0.14);
-    setCommentary(match, `Crunching tackle! Number ${p.num} wins it back for ${TEAMS[p.team].name}.`);
+    setCommentary(match, `Crunching tackle! ${p.name} wins it back for ${teamName(match, p.team)}.`);
     match.events.push('tackle');
     if (p.team === 0) match.controlledId = p.id;
   } else {
     p.stumble = 0.55;
     match.events.push('whiff');
+    // A mistimed slide that takes the player instead of the
+    // ball is a foul: free kick to the fouled team where the
+    // carrier went down, and a yellow card on repeat offences.
+    if (match.rand() < FOUL_CHANCE_ON_WHIFF) {
+      awardFreeKickForFoul(match, p, carrier);
+    }
   }
+}
+
+// The referee stops play for a foul: the fouled team restarts
+// with a free kick at the spot, opponents must retreat behind
+// the wall distance, and a repeat offender goes in the book.
+export function awardFreeKickForFoul(match, tackler, carrier) {
+  match.fouls[tackler.team] += 1;
+  tackler.foulsCommitted += 1;
+  carrier.stumble = 0.7;
+  match.events.push('whistle', 'foul');
+  if (tackler.foulsCommitted >= 2 && !tackler.yellow) {
+    tackler.yellow = true;
+    setCommentary(match, `Foul by ${tackler.name} — and the referee shows a yellow card! Free kick to ${teamName(match, carrier.team)}.`);
+  } else {
+    setCommentary(match, `Foul! ${tackler.name} mistimes the slide. Free kick to ${teamName(match, carrier.team)}.`);
+  }
+  setupRestart(match, 'freekick', carrier.team, carrier.x, carrier.y);
 }
 
 function keeperLogic(match, p, dt) {
@@ -415,7 +529,7 @@ function keeperLogic(match, p, dt) {
   // A keeper still down from a dive scrambles back up slowly,
   // which is what makes rebounds dangerous.
   const downFactor = p.diveT > 0.25 ? 0.5 : 1;
-  const kSpeed = KEEPER_SPEED * (p.team === 1 ? match.diff.keeperSpeed : 1) * speedBoost * downFactor;
+  const kSpeed = KEEPER_SPEED * (p.team === 1 ? match.diff.keeperSpeed : 1) * speedBoost * downFactor * ratingSpeedFactor(p);
   moveToward(p, targetX, targetY, kSpeed, dt);
   // Distribution: a keeper holding the ball rolls it to a defender.
   if (b.owner === p.id) {
@@ -455,7 +569,7 @@ function aiCarrier(match, p, dt) {
   // The range is generous so an AI attack actually ends in an
   // attempt instead of dribbling into the press every time.
   if (dGoal < 345 && match.rand() < dt * 2.3 * match.diff.aiReact + 0.002) {
-    const err = (match.rand() - 0.5) * 2 * match.diff.shotError;
+    const err = (match.rand() - 0.5) * 2 * ratingShotError(p, match.diff.shotError);
     kickBall(match, p, gx, cornerY + err, 690 + match.rand() * 200, 'shot');
     return;
   }
@@ -482,7 +596,7 @@ function aiCarrier(match, p, dt) {
 function aiOutfield(match, p, dt) {
   const b = match.ball;
   const legs = 0.86 + p.stamina * 0.14;
-  const speed = PLAYER_SPEED * match.diff.aiSpeed * momentumSpeedFactor(match, p.team) * legs;
+  const speed = PLAYER_SPEED * match.diff.aiSpeed * momentumSpeedFactor(match, p.team) * legs * ratingSpeedFactor(p);
   const carrier = b.owner >= 0 ? match.players[b.owner] : null;
   // Formation anchor slides with the ball so the team stays compact.
   const shiftX = (b.x - CENTER_X) * 0.2;
@@ -688,7 +802,8 @@ function ballPhysics(match, dt) {
   // stretches that circle farther still. A ball still high on its
   // chip arc sails over everybody.
   const diveReach = nearest && nearest.role === 'GK' && nearest.diveT > 0.2 ? 5 : 0;
-  const reach = nearest && nearest.role === 'GK' ? PLAYER_R + BALL_R + 8 + diveReach : PLAYER_R + BALL_R + 3;
+  const ratingReach = nearest && nearest.role === 'GK' ? Math.max(0, (nearest.rating - 82) * 0.7) : 0;
+  const reach = nearest && nearest.role === 'GK' ? PLAYER_R + BALL_R + 8 + diveReach + ratingReach : PLAYER_R + BALL_R + 3;
   if (nearest && nearestD < reach && b.height < 26) {
     const speed = Math.hypot(b.vx, b.vy);
     if (nearest.role === 'GK') {
@@ -710,8 +825,11 @@ function ballPhysics(match, dt) {
         b.isShot = false;
         b.lastTouch = nearest.team;
         nearest.diveT = Math.max(nearest.diveT, 0.5);
+        // A sparkle burst marks the gloves at the moment of the
+        // save so the stop reads even in a still frame.
+        match.saveFlash = { x: b.x, y: b.y, t: 0.55 };
         chargeMomentum(match, nearest.team, 0.15);
-        setCommentary(match, `What a save! The ${TEAMS[nearest.team].name} keeper flies across goal!`);
+        setCommentary(match, `What a save! ${nearest.name} flies across goal for ${teamName(match, nearest.team)}!`);
         match.events.push('save');
         return;
       }
@@ -724,7 +842,8 @@ function ballPhysics(match, dt) {
         match.saves[nearest.team] += 1;
         match.shotsOnTarget[1 - nearest.team] += 1;
         chargeMomentum(match, nearest.team, 0.1);
-        setCommentary(match, `Held! Safe hands from the ${TEAMS[nearest.team].name} keeper.`);
+        match.saveFlash = { x: b.x, y: b.y, t: 0.4 };
+        setCommentary(match, `Held! Safe hands from ${nearest.name} in the ${teamName(match, nearest.team)} goal.`);
       }
       b.isShot = false;
       match.events.push('catch');
@@ -749,9 +868,14 @@ function spawnConfetti(match, team) {
   const colors = team === 0
     ? ['#17c3b2', '#f4fbff', '#ffd23f', '#7bf1d3']
     : ['#ff6b5e', '#ffd23f', '#f4fbff', '#ffb3ab'];
+  // Confetti rains around the goal that was just scored, where
+  // the broadcast camera is already looking.
+  const focusX = match.state === 'shootout' || match.lastGoalTeam >= 0
+    ? goalMouthX(team)
+    : CENTER_X;
   for (let i = 0; i < 90; i++) {
     match.confetti.push({
-      x: CENTER_X + (match.rand() - 0.5) * 520,
+      x: clamp(focusX + (match.rand() - 0.5) * 520, PITCH.left - 40, PITCH.right + 40),
       y: 150 + match.rand() * 60,
       vx: (match.rand() - 0.5) * 90,
       vy: 60 + match.rand() * 150,
@@ -779,13 +903,15 @@ function onGoal(match, scoringTeam) {
     match.ball.isShot = false;
     scorer.celebrateT = 2.2;
     match.lastScorerId = scorer.id;
-    match.scorers.push({ team: scoringTeam, num: scorer.num, clock: Math.round(match.elapsed) });
-    setCommentary(match, `GOAL! Number ${scorer.num} scores for ${TEAMS[scoringTeam].name}!`);
+    match.scorers.push({ team: scoringTeam, num: scorer.num, name: scorer.name, clock: Math.round(match.elapsed) });
+    setCommentary(match, `GOAL! ${scorer.name} scores for ${teamName(match, scoringTeam)}!`);
   } else {
     match.lastScorerId = -1;
-    setCommentary(match, `GOAL for ${TEAMS[scoringTeam].name}! The net ripples!`);
+    setCommentary(match, `GOAL for ${teamName(match, scoringTeam)}! The net ripples!`);
   }
   match.netShake[1 - scoringTeam] = 1;
+  // The broadcast camera shudders for a beat as the net bulges.
+  match.shakeT = 0.55;
   const beatenKeeper = match.players[(1 - scoringTeam) * 5];
   beatenKeeper.diveT = Math.max(beatenKeeper.diveT, 1.1);
   chargeMomentum(match, scoringTeam, 0.3);
@@ -845,7 +971,7 @@ function checkBounds(match) {
     } else {
       const cy = b.y < CENTER_Y ? PITCH.top + 10 : PITCH.bottom - 10;
       match.corners[1] += 1;
-      setCommentary(match, `Corner to ${TEAMS[1].name}. Everyone up for this one.`);
+      setCommentary(match, `Corner to ${teamName(match, 1)}. Everyone up for this one.`);
       setupRestart(match, 'corner', 1, PITCH.left + 12, cy);
     }
     return;
@@ -858,7 +984,7 @@ function checkBounds(match) {
     } else {
       const cy = b.y < CENTER_Y ? PITCH.top + 10 : PITCH.bottom - 10;
       match.corners[0] += 1;
-      setCommentary(match, `Corner to ${TEAMS[0].name}. A chance to load the box.`);
+      setCommentary(match, `Corner to ${teamName(match, 0)}. A chance to load the box.`);
       setupRestart(match, 'corner', 0, PITCH.right - 12, cy);
     }
     return;
@@ -900,8 +1026,249 @@ function sanity(match) {
   }
 }
 
+// A drawn cup tie is settled from the penalty spot: five kicks
+// each, then sudden death. Every kick is taken at the right-hand
+// goal so the broadcast camera can sit tight on the drama.
+export function startPenaltyShootout(match) {
+  match.state = 'shootout';
+  match.shootout = {
+    round: 0,
+    turn: 0,
+    score: [0, 0],
+    kicks: [[], []],
+    phase: 'aim',
+    phaseT: 0,
+    targetY: CENTER_Y,
+    keeperGuessY: CENTER_Y,
+    autoKeeperGuessY: CENTER_Y,
+    lastResult: '',
+    lastKickerTeam: 0,
+  };
+  match.events.push('whistle');
+  setCommentary(match, 'Level at full time — this cup tie goes to penalties!');
+  setupPenaltyKick(match);
+}
+
+function penaltyShooter(match, team) {
+  // Strikers first, then work back through the team.
+  const order = [4, 3, 2, 1, 0];
+  const slot = order[match.shootout.kicks[team].length % order.length];
+  return match.players[team * 5 + slot];
+}
+
+function setupPenaltyKick(match) {
+  const s = match.shootout;
+  const spotX = PITCH.right - 108;
+  const shooter = penaltyShooter(match, s.turn);
+  const keeper = match.players[(1 - s.turn) * 5];
+  s.phase = 'aim';
+  s.phaseT = 0;
+  s.lastResult = '';
+  s.keeperGuessY = CENTER_Y;
+  // The autopilot's keeper guess for this kick, picked now so it
+  // stays steady through the aim phase.
+  s.autoKeeperGuessY = CENTER_Y + (match.rand() < 0.5 ? -42 : 42);
+  match.ball.x = spotX;
+  match.ball.y = CENTER_Y;
+  match.ball.vx = 0;
+  match.ball.vy = 0;
+  match.ball.owner = -1;
+  match.ball.trail.length = 0;
+  match.ball.height = 0;
+  match.ball.chipFlight = false;
+  match.ball.isShot = false;
+  match.charge = 0;
+  // Everyone else watches from the halfway line.
+  let watchIdx = 0;
+  for (const p of match.players) {
+    p.vx = 0;
+    p.vy = 0;
+    p.diveT = 0;
+    p.slideT = 0;
+    if (p.id === shooter.id) {
+      p.x = spotX - 30;
+      p.y = CENTER_Y + 14;
+      p.faceX = 1;
+      p.faceY = 0;
+    } else if (p.id === keeper.id) {
+      p.x = PITCH.right - 16;
+      p.y = CENTER_Y;
+      p.faceX = -1;
+      p.faceY = 0;
+    } else {
+      // The watching line stands at the edge of the box, inside
+      // the tight shootout camera frame.
+      p.x = PITCH.right - 420 + (watchIdx % 4) * 10;
+      p.y = PITCH.top + 84 + watchIdx * 36;
+      p.faceX = 1;
+      p.faceY = 0;
+      watchIdx += 1;
+    }
+  }
+  match.controlledId = s.turn === 0 ? shooter.id : keeper.id;
+  setCommentary(match, `Penalty ${s.kicks[0].length + s.kicks[1].length + 1}: ${shooter.name} steps up for ${teamName(match, s.turn)}.`);
+}
+
+function keeperGuessForKick(match, input, targetY) {
+  const s = match.shootout;
+  if (s.turn === 1) {
+    // The human keeper dives where the movement keys point.
+    const my = clamp(input.my || 0, -1, 1);
+    return CENTER_Y + my * 46;
+  }
+  // The CPU keeper reads the kick with a difficulty-scaled
+  // chance of picking the right corner.
+  const side = targetY < CENTER_Y ? -1 : 1;
+  const readChance = 0.28 + match.difficulty * 0.13;
+  const r = match.rand();
+  if (r < readChance) return CENTER_Y + side * 42;
+  if (r > 0.88) return CENTER_Y;
+  return CENTER_Y - side * 42;
+}
+
+function takePenaltyKick(match, targetY, speed) {
+  const s = match.shootout;
+  const shooter = penaltyShooter(match, s.turn);
+  const keeper = match.players[(1 - s.turn) * 5];
+  s.targetY = targetY;
+  s.phase = 'flight';
+  s.phaseT = 0;
+  s.lastKickerTeam = s.turn;
+  kickBall(match, shooter, PITCH.right + 14, targetY, speed, 'shot');
+  keeper.diveT = 0.62;
+  keeper.diveDirY = Math.sign(s.keeperGuessY - CENTER_Y) || 1;
+  match.events.push('whistle');
+}
+
+function resolvePenaltyKick(match, result) {
+  const s = match.shootout;
+  const shooter = penaltyShooter(match, s.turn);
+  const keeper = match.players[(1 - s.turn) * 5];
+  s.kicks[s.turn].push(result);
+  s.lastResult = result;
+  s.phase = 'result';
+  s.phaseT = 0;
+  if (result === 'goal') {
+    s.score[s.turn] += 1;
+    match.netShake[1] = 1;
+    match.shakeT = 0.5;
+    shooter.celebrateT = 1.4;
+    spawnConfetti(match, s.turn);
+    match.events.push('goal', 'cheer');
+    setCommentary(match, `${shooter.name} buries it! ${teamName(match, s.turn)} lead the shootout ${s.score[0]}-${s.score[1]}.`);
+  } else if (result === 'saved') {
+    keeper.celebrateT = 1.2;
+    match.events.push('save', 'cheer');
+    setCommentary(match, `SAVED! ${keeper.name} reads ${shooter.name} and keeps it out!`);
+  } else {
+    match.events.push('whiff');
+    setCommentary(match, `${shooter.name} drags it wide! The shootout stays ${s.score[0]}-${s.score[1]}.`);
+  }
+}
+
+// Best of five, then sudden death; a coin toss after ten rounds
+// guarantees the shootout always ends.
+function shootoutDecided(match) {
+  const s = match.shootout;
+  const taken = [s.kicks[0].length, s.kicks[1].length];
+  if (taken[0] <= 5 && taken[1] <= 5) {
+    if (s.score[0] > s.score[1] + (5 - taken[1])) return 0;
+    if (s.score[1] > s.score[0] + (5 - taken[0])) return 1;
+    if (taken[0] < 5 || taken[1] < 5) return -1;
+  }
+  if (taken[0] === taken[1]) {
+    if (s.score[0] !== s.score[1]) return s.score[0] > s.score[1] ? 0 : 1;
+    if (taken[0] >= 10) return match.rand() < 0.5 ? 0 : 1;
+  }
+  return -1;
+}
+
+function stepShootout(match, dt, input) {
+  const s = match.shootout;
+  const b = match.ball;
+  match.elapsed += dt;
+  s.phaseT += dt;
+  const shooter = penaltyShooter(match, s.turn);
+  const keeper = match.players[(1 - s.turn) * 5];
+  if (s.phase === 'aim') {
+    // The keeper shuffles on the line; the taker waits over the
+    // ball. The human aims with the mouse and releases to strike;
+    // the CPU taker picks a corner after a short run-up pause.
+    keeper.y = CENTER_Y + Math.sin(s.phaseT * 3.2) * 7;
+    keeper.x = PITCH.right - 16;
+    shooter.faceX = 1;
+    shooter.faceY = 0;
+    if (s.turn === 0) {
+      if (input.shootHeld) match.charge = clamp(match.charge + dt * 1.4, 0, 1);
+      if (input.shootReleased || s.phaseT > 5) {
+        const power = input.powerOverride != null ? input.powerOverride : Math.max(0.35, match.charge);
+        let targetY = clamp(input.aimY, GOAL_TOP + 4, GOAL_BOTTOM - 4);
+        // Overhit penalties can sail wide of the post.
+        if (power > 0.9) targetY += (match.rand() - 0.5) * 46;
+        s.keeperGuessY = keeperGuessForKick(match, input, targetY);
+        match.charge = 0;
+        takePenaltyKick(match, targetY, 640 + 330 * power);
+      }
+    } else if (s.phaseT > 1.15) {
+      const corner = match.rand() < 0.5 ? GOAL_TOP + 10 + match.rand() * 14 : GOAL_BOTTOM - 10 - match.rand() * 14;
+      const err = (match.rand() - 0.5) * 2 * ratingShotError(shooter, match.diff.shotError * 0.65);
+      const targetY = clamp(corner + err, GOAL_TOP - 16, GOAL_BOTTOM + 16);
+      s.keeperGuessY = keeperGuessForKick(match, input, targetY);
+      takePenaltyKick(match, targetY, 760 + match.rand() * 120);
+    }
+    for (const p of match.players) integratePlayer(match, p, dt);
+    return;
+  }
+  if (s.phase === 'flight') {
+    moveToward(keeper, PITCH.right - 16, s.keeperGuessY, KEEPER_SPEED * 1.55 * ratingSpeedFactor(keeper), dt);
+    for (const p of match.players) integratePlayer(match, p, dt);
+    ballPhysics(match, dt);
+    const speed = Math.hypot(b.vx, b.vy);
+    if (match.events.includes('save') || match.events.includes('catch')) {
+      resolvePenaltyKick(match, 'saved');
+    } else if (b.x > PITCH.right + 3) {
+      resolvePenaltyKick(match, b.y > GOAL_TOP && b.y < GOAL_BOTTOM ? 'goal' : 'miss');
+    } else if (b.y < PITCH.top - 6 || b.y > PITCH.bottom + 6 || s.phaseT > 1.7 || (speed < 30 && s.phaseT > 0.5)) {
+      resolvePenaltyKick(match, b.lastTouch === keeper.team ? 'saved' : 'miss');
+    }
+    return;
+  }
+  // Result beat: let the celebration or the despair play out,
+  // then either crown a winner or set up the next kick.
+  updateConfetti(match, dt);
+  for (const p of match.players) {
+    p.walk += dt * (p.celebrateT > 0 ? 9 : 2);
+    p.vx *= 0.9;
+    p.vy *= 0.9;
+    integratePlayer(match, p, dt);
+  }
+  if (s.phaseT > 1.15) {
+    const winner = shootoutDecided(match);
+    if (winner >= 0) {
+      match.shootoutWinner = winner;
+      match.state = 'fulltime';
+      match.events.push('whistle', 'fulltime', 'cheer');
+      spawnConfetti(match, winner);
+      setCommentary(match, `${teamName(match, winner)} win the shootout ${s.score[0]}-${s.score[1]}!`);
+    } else {
+      s.turn = 1 - s.turn;
+      if (s.turn === 0) s.round += 1;
+      setupPenaltyKick(match);
+    }
+  }
+}
+
 export function stepMatch(match, dt, input) {
   match.events.length = 0;
+  if (match.shakeT > 0) match.shakeT = Math.max(0, match.shakeT - dt);
+  if (match.saveFlash) {
+    match.saveFlash.t -= dt;
+    if (match.saveFlash.t <= 0) match.saveFlash = null;
+  }
+  if (match.state === 'shootout') {
+    stepShootout(match, dt, input);
+    return;
+  }
   if (match.state === 'menu') {
     match.menuT += dt;
     for (const p of match.players) {
@@ -953,6 +1320,16 @@ export function stepMatch(match, dt, input) {
         moveToward(p, match.restartX, match.restartY, PLAYER_SPEED * 1.1, dt);
       } else if (p.role === 'GK') {
         keeperLogic(match, p, dt);
+      } else if (match.restartKind === 'freekick' && p.team !== match.restartTeam) {
+        // Defenders retreat behind the free-kick wall distance
+        // and line up between the ball and their goal.
+        const d = dist(p.x, p.y, match.restartX, match.restartY);
+        if (d < FREE_KICK_WALL_DISTANCE) {
+          const gx = TEAMS[p.team].goalX;
+          moveToward(p, (match.restartX + gx) / 2, p.y + (p.slot % 2 === 0 ? -26 : 26), PLAYER_SPEED * 1.05, dt);
+        } else {
+          moveToward(p, p.homeX, p.homeY, PLAYER_SPEED * 0.8, dt);
+        }
       } else {
         moveToward(p, p.homeX, p.homeY, PLAYER_SPEED * 0.8, dt);
       }
@@ -987,6 +1364,12 @@ export function stepMatch(match, dt, input) {
   if (match.commentaryT > 0) match.commentaryT -= dt;
   if (match.timeLeft <= 0) {
     match.timeLeft = 0;
+    // A drawn cup tie cannot end level: penalties decide who
+    // advances. Friendly draws simply share the honours.
+    if (match.mode === 'cup' && match.score[0] === match.score[1]) {
+      startPenaltyShootout(match);
+      return;
+    }
     match.state = 'fulltime';
     match.events.push('whistle', 'fulltime');
     if (match.score[0] !== match.score[1]) {
@@ -1030,6 +1413,20 @@ export function autopilotInput(match) {
   };
   if (match.momentum[0] >= 0.99) input.momentumPressed = true;
   if (!me) return input;
+  // Shootout autopilot: strike alternating corners with a
+  // measured run-up, and as keeper dive to the pre-picked side.
+  if (match.state === 'shootout' && match.shootout) {
+    const s = match.shootout;
+    if (s.phase === 'aim' && s.turn === 0) {
+      input.aimY = s.kicks[0].length % 2 === 0 ? GOAL_TOP + 15 : GOAL_BOTTOM - 15;
+      input.aimX = PITCH.right + 10;
+      input.shootHeld = true;
+      if (s.phaseT > 0.42) input.shootReleased = true;
+    } else if (s.phase === 'aim' && s.turn === 1) {
+      input.my = s.autoKeeperGuessY < CENTER_Y ? -1 : 1;
+    }
+    return input;
+  }
   const steer = (tx, ty) => {
     const dx = tx - me.x;
     const dy = ty - me.y;
@@ -1076,12 +1473,14 @@ export function runSteps(match, steps, inputFn) {
   }
 }
 
-// Player of the match: goals weigh most, then saves and tackles.
+// Player of the match: goals weigh most, then tackles and
+// saves, with a bonus for finishing on the winning side.
 export function playerOfMatch(match) {
   let best = null;
   let bestScore = -1;
+  const winner = matchWinner(match);
   for (const p of match.players) {
-    const score = p.goals * 5 + p.savesMade * 0.6 + p.tacklesWon * 0.5;
+    const score = p.goals * 5 + p.savesMade * 0.35 + p.tacklesWon * 0.5 + (p.team === winner ? 2 : 0);
     if (score > bestScore) {
       bestScore = score;
       best = p;
