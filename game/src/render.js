@@ -1,11 +1,15 @@
 // Neon Rooftop Five — every pixel of the rooftop stadium is drawn
 // here with plain canvas shapes. A broadcast camera follows the
-// ball and zooms in near the goals so shots, diving saves and
-// sliding tackles fill the frame; tiered stands ripple with a
+// ball and eases in near the goals while always keeping the
+// whole goal mouth, the net and a keeper at full stretch inside
+// the picture; a solid header band carries the scoreboard so
+// nothing scrolls through it. Tiered stands ripple with a
 // Mexican wave, LED boards cycle sponsor messages, and every
-// player wears a full kit with a readable name, number and
-// rating. The menu shows both squads, the Cup Run ladder and the
-// formation picker; full time shows the trophy verdict.
+// player wears a full kit with a name-and-rating plate that
+// stacks neatly instead of overlapping in a crowded box. The
+// menu shows both squads, the Cup Run ladder and the formation
+// picker on opaque panels; full time shows the trophy verdict,
+// with shootout wins announced in their own banner.
 
 import {
   VIEW_W, VIEW_H, PITCH, CENTER_X, CENTER_Y, GOAL_TOP, GOAL_BOTTOM,
@@ -145,36 +149,39 @@ export function computeBroadcastCamera(match, ui) {
   let cy = CENTER_Y;
   let zoom = 1;
   const b = match.ball;
+  // The zoom stays gentle on purpose: the whole goal mouth, the
+  // net and a keeper at full stretch must always fit inside the
+  // frame with room to spare, never clipped by the picture edge.
   if (match.state === 'shootout') {
-    zoom = 1.85;
-    cx = PITCH.right - 190;
+    zoom = 1.42;
+    cx = PITCH.right - 230;
     cy = CENTER_Y;
   } else if (match.state === 'goal') {
-    zoom = 1.6;
+    zoom = 1.3;
     const gx = match.lastGoalTeam === 0 ? PITCH.right : PITCH.left;
     const scorer = match.lastScorerId >= 0 ? match.players[match.lastScorerId] : null;
-    cx = scorer ? scorer.x * 0.45 + gx * 0.55 : gx;
-    cy = (scorer ? scorer.y * 0.4 + CENTER_Y * 0.6 : CENTER_Y) - 26;
+    cx = scorer ? scorer.x * 0.5 + gx * 0.5 : gx;
+    cy = (scorer ? scorer.y * 0.4 + CENTER_Y * 0.6 : CENTER_Y) - 18;
   } else if (match.state === 'play' || match.state === 'restart' || match.state === 'countdown') {
     const dGoal = Math.min(Math.abs(b.x - PITCH.left), Math.abs(b.x - PITCH.right));
     const t = smoothstep((540 - dGoal) / 410);
-    zoom = 1 + 0.8 * t;
+    zoom = 1 + 0.46 * t;
     const goalX = Math.abs(b.x - PITCH.left) < Math.abs(b.x - PITCH.right) ? PITCH.left : PITCH.right;
-    const leadX = b.x + b.vx * 0.1;
-    const blend = t * 0.42;
+    const leadX = b.x + b.vx * 0.08;
+    const blend = t * 0.34;
     cx = leadX * (1 - blend) + goalX * blend;
-    // Tilt the frame up a little in the final third so the LED
-    // boards and the front rows of the stands stay in shot.
-    cy = (b.y + b.vy * 0.05) * 0.45 + CENTER_Y * 0.55 - 46 * t;
-    if (match.state === 'countdown') zoom = Math.min(zoom, 1.18);
+    cy = (b.y + b.vy * 0.05) * 0.42 + CENTER_Y * 0.58 - 30 * t;
+    if (match.state === 'countdown') zoom = Math.min(zoom, 1.14);
   }
   const viewW = VIEW_W / zoom;
   const viewH = VIEW_H / zoom;
-  const loX = PITCH.left - 110 + viewW / 2;
-  const hiX = PITCH.right + 110 - viewW / 2;
+  // Keep a safety margin beyond each goal line so the net box
+  // and the diving keeper are never sliced by the frame edge.
+  const loX = PITCH.left - 92 + viewW / 2;
+  const hiX = PITCH.right + 92 - viewW / 2;
   cx = loX <= hiX ? clamp(cx, loX, hiX) : CENTER_X;
-  const loY = PITCH.top - 100 + viewH / 2;
-  const hiY = PITCH.bottom + 100 - viewH / 2;
+  const loY = PITCH.top - 92 + viewH / 2;
+  const hiY = PITCH.bottom + 92 - viewH / 2;
   cy = loY <= hiY ? clamp(cy, loY, hiY) : CENTER_Y;
   // Smooth the live camera; staged screenshot frames snap so the
   // captured frame is exactly the composed one.
@@ -394,20 +401,25 @@ function drawVariedLedAdBoards(ctx, match, now) {
       ctx.restore();
     });
   }
-  // Behind-goal boards with the defending team's name.
-  for (const gx of [PITCH.left - 64, PITCH.right + 32]) {
-    ctx.fillStyle = '#0a1030';
-    ctx.fillRect(gx, CENTER_Y - 72, 32, 144);
-    ctx.strokeStyle = 'rgba(255,231,76,0.5)';
-    ctx.strokeRect(gx, CENTER_Y - 72, 32, 144);
-    ctx.save();
-    ctx.translate(gx + 21, CENTER_Y);
-    ctx.rotate(-Math.PI / 2);
-    ctx.fillStyle = '#ffe74c';
-    ctx.font = `900 13px ${FONT}`;
-    ctx.textAlign = 'center';
-    ctx.fillText(gx < CENTER_X ? teamName(match, 0) : teamName(match, 1), 0, 0);
-    ctx.restore();
+  // Behind-goal name boards sit clear of the goal mouth: one
+  // short panel above the bar and one below it, so a keeper
+  // diving across the line is never visually sliced by a board.
+  for (const gx of [PITCH.left - 66, PITCH.right + 34]) {
+    const label = gx < CENTER_X ? teamName(match, 0) : teamName(match, 1);
+    for (const segY of [GOAL_TOP - 118, GOAL_BOTTOM + 22]) {
+      ctx.fillStyle = '#0a1030';
+      ctx.fillRect(gx, segY, 32, 96);
+      ctx.strokeStyle = 'rgba(255,231,76,0.5)';
+      ctx.strokeRect(gx, segY, 32, 96);
+      ctx.save();
+      ctx.translate(gx + 21, segY + 48);
+      ctx.rotate(-Math.PI / 2);
+      ctx.fillStyle = '#ffe74c';
+      ctx.font = `900 12px ${FONT}`;
+      ctx.textAlign = 'center';
+      ctx.fillText(label, 0, 0);
+      ctx.restore();
+    }
   }
 }
 
@@ -633,16 +645,59 @@ function drawStaminaBar(ctx, p) {
   ctx.fillRect(p.x - w / 2, p.y + 30, w * clamp(p.stamina, 0, 1), 4.5);
 }
 
-function drawPlayerNameplateAndRating(ctx, p, match) {
+// Nameplates are laid out as a group before any of them is
+// painted. Each plate starts above its player's head; whenever
+// two plates would overlap, the upper one steps up a rung so
+// crowded penalty-box scrambles read as a neat vertical stack
+// instead of three labels hiding each other. A thin leader
+// line keeps a lifted plate tied to its player.
+function layoutNameplates(ctx, match) {
+  ctx.font = `800 10px ${FONT}`;
+  const rects = new Map();
+  for (const p of match.players) {
+    const label = `${p.num} ${p.name}`;
+    const w = ctx.measureText(label).width + 29;
+    // Keep plates inside the touchlines so a keeper's label
+    // never slides across the behind-goal boards.
+    const x = clamp(p.x - w / 2, PITCH.left - 10, PITCH.right + 10 - w);
+    rects.set(p.id, { x, y: p.y - 52, w, h: 15, homeY: p.y - 52 });
+  }
+  const list = [...rects.values()];
+  for (let pass = 0; pass < 48; pass++) {
+    let moved = false;
+    for (let i = 0; i < list.length; i++) {
+      for (let j = i + 1; j < list.length; j++) {
+        const a = list[i];
+        const b = list[j];
+        const xOverlap = a.x < b.x + b.w + 3 && b.x < a.x + a.w + 3;
+        const yOverlap = a.y < b.y + b.h + 3 && b.y < a.y + a.h + 3;
+        if (!xOverlap || !yOverlap) continue;
+        const upper = a.y <= b.y ? a : b;
+        const lower = upper === a ? b : a;
+        upper.y = lower.y - upper.h - 3;
+        moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+  return rects;
+}
+
+function drawPlayerNameplateAndRating(ctx, p, match, rect) {
   const label = `${p.num} ${p.name}`;
   const rating = String(p.rating);
+  const w = rect.w;
+  const x = rect.x;
+  const y = rect.y;
+  if (rect.homeY - y > 13) {
+    ctx.strokeStyle = 'rgba(244,251,255,0.55)';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(clamp(p.x, x + 8, x + w - 8), y + 15);
+    ctx.lineTo(p.x, p.y - 34);
+    ctx.stroke();
+  }
   ctx.font = `800 10px ${FONT}`;
-  const textW = ctx.measureText(label).width;
-  const w = textW + 29;
-  const x = p.x - w / 2;
-  // Stagger plates by squad slot so neighbours in a crowded box
-  // do not hide each other's names.
-  const y = p.y - 50 - (p.id % 3) * 11;
   const isControlled = p.id === match.controlledId && match.state !== 'menu';
   ctx.fillStyle = isControlled ? 'rgba(58,48,4,0.88)' : 'rgba(8,12,34,0.78)';
   roundRect(ctx, x, y, w, 15, 4);
@@ -666,6 +721,33 @@ function drawPlayerNameplateAndRating(ctx, p, match) {
     ctx.strokeStyle = '#8a6d00';
     ctx.lineWidth = 0.8;
     ctx.strokeRect(x + w + 3, y + 1, 8, 12);
+  }
+}
+
+// Paint every plate after the bodies and the ball, so no
+// player's torso can cover a neighbour's name. The controlled
+// player's chevron rides above their own plate, wherever the
+// stacking layout placed it.
+function drawAllNameplates(ctx, match, now) {
+  const rects = layoutNameplates(ctx, match);
+  for (const p of match.players) {
+    drawPlayerNameplateAndRating(ctx, p, match, rects.get(p.id));
+  }
+  const me = match.players[match.controlledId];
+  if (me && match.state !== 'menu') {
+    const r = rects.get(me.id);
+    // When the stacking layout lifted this plate, the leader
+    // line already ties it to the player; a chevron on top
+    // would only collide with the rung above, so it rests.
+    if (r.homeY - r.y > 13) return;
+    ctx.fillStyle = '#ffe74c';
+    const chevY = r.y - 13 + Math.sin(now * 4.4) * 2.2;
+    ctx.beginPath();
+    ctx.moveTo(me.x - 8, chevY);
+    ctx.lineTo(me.x + 8, chevY);
+    ctx.lineTo(me.x, chevY + 9);
+    ctx.closePath();
+    ctx.fill();
   }
 }
 
@@ -815,13 +897,11 @@ function drawDetailedPlayerKit(ctx, p, match, now) {
   const team = TEAMS[p.team];
   if (p.role === 'GK' && p.diveT > 0.05) {
     drawDivingKeeperFullStretch(ctx, p, team);
-    drawPlayerNameplateAndRating(ctx, p, match);
     drawStaminaBar(ctx, p);
     return;
   }
   if (p.slideT > 0.05) {
     drawSlidingTacklerFullLength(ctx, p, team);
-    drawPlayerNameplateAndRating(ctx, p, match);
     drawStaminaBar(ctx, p);
     return;
   }
@@ -961,10 +1041,10 @@ function drawDetailedPlayerKit(ctx, p, match, now) {
   ctx.arc(headX + 2.6 + eyeShift, headY + 0.6, 1.05, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
-  drawPlayerNameplateAndRating(ctx, p, match);
   drawStaminaBar(ctx, p);
-  // Controlled marker: pulsing ring at the boots, a facing tick
-  // and a bouncing chevron over the head.
+  // Controlled marker: a pulsing ring at the boots. The
+  // chevron lives with the nameplates so it always sits clear
+  // above the stacked labels.
   if (p.id === match.controlledId && match.state !== 'menu') {
     const pulse = 30 + Math.sin(now * 5) * 2.6;
     ctx.strokeStyle = '#ffe74c';
@@ -972,15 +1052,8 @@ function drawDetailedPlayerKit(ctx, p, match, now) {
     ctx.beginPath();
     ctx.ellipse(p.x, p.y + 26, pulse, pulse * 0.42, 0, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.fillStyle = '#ffe74c';
-    const chevY = p.y - 62 + Math.sin(now * 4.4) * 2.4;
-    ctx.beginPath();
-    ctx.moveTo(p.x - 8, chevY);
-    ctx.lineTo(p.x + 8, chevY);
-    ctx.lineTo(p.x, chevY + 9);
-    ctx.closePath();
-    ctx.fill();
   }
+  void now;
 }
 
 // The ball with pentagon patches, a fading trail and white speed
@@ -1212,9 +1285,21 @@ function drawPenaltyDots(ctx, match, cx, cy) {
 }
 
 function drawHud(ctx, match, ui) {
+  // A solid broadcast header band across the top of the
+  // picture. The camera can push LED boards and stand banners
+  // up behind the scoreboard; this opaque band keeps every
+  // HUD word on clean ground, with nothing scrolling through
+  // the title or the score.
+  const headerGrad = ctx.createLinearGradient(0, 0, 0, 124);
+  headerGrad.addColorStop(0, '#070d2b');
+  headerGrad.addColorStop(1, '#0d173f');
+  ctx.fillStyle = headerGrad;
+  ctx.fillRect(0, 0, VIEW_W, 124);
+  ctx.fillStyle = '#17c3b2';
+  ctx.fillRect(0, 122, VIEW_W, 2);
   const bw = 560;
   const bx = CENTER_X - bw / 2;
-  ctx.fillStyle = 'rgba(8,12,34,0.84)';
+  ctx.fillStyle = '#0a1233';
   roundRect(ctx, bx, 12, bw, 76, 12);
   ctx.fill();
   ctx.strokeStyle = 'rgba(23,195,178,0.6)';
@@ -1257,7 +1342,7 @@ function drawHud(ctx, match, ui) {
   ctx.fillText(ui.muted ? 'SOUND OFF (M)' : 'SOUND ON (M)', VIEW_W - 26, 38);
   ctx.fillText(ui.paused ? 'PAUSED' : 'P PAUSE · R RESTART', VIEW_W - 26, 58);
   if (match.state === 'shootout') {
-    ctx.fillStyle = 'rgba(8,12,34,0.82)';
+    ctx.fillStyle = '#0a1233';
     roundRect(ctx, CENTER_X - 190, 92, 380, 26, 7);
     ctx.fill();
     drawPenaltyDots(ctx, match, CENTER_X, 105);
@@ -1266,7 +1351,7 @@ function drawHud(ctx, match, ui) {
     for (let t = 0; t < 2; t++) {
       const mx2 = t === 0 ? bx + 8 : bx + bw - mw2 - 8;
       const surging = match.momentumSurge[t] > 0;
-      ctx.fillStyle = 'rgba(8,12,34,0.8)';
+      ctx.fillStyle = '#0a1233';
       roundRect(ctx, mx2 - 4, 92, mw2 + 8, 22, 6);
       ctx.fill();
       ctx.fillStyle = 'rgba(255,255,255,0.14)';
@@ -1317,7 +1402,7 @@ function drawHud(ctx, match, ui) {
       ctx.fillText('STAMINA', 70, VIEW_H - 60);
     }
   }
-  if (match.state !== 'menu' && match.commentaryT > 0) {
+  if (match.state !== 'menu' && match.state !== 'fulltime' && match.commentaryT > 0) {
     ctx.fillStyle = 'rgba(8,12,34,0.78)';
     roundRect(ctx, CENTER_X - 330, VIEW_H - 66, 660, 30, 8);
     ctx.fill();
@@ -1372,44 +1457,44 @@ function drawCountdown(ctx, match) {
 function drawGoalOverlay(ctx, match) {
   if (match.state !== 'goal') return;
   const team = TEAMS[match.lastGoalTeam];
-  ctx.fillStyle = 'rgba(8,12,34,0.72)';
-  roundRect(ctx, CENTER_X - 320, 124, 640, 118, 16);
+  ctx.fillStyle = '#08122e';
+  roundRect(ctx, CENTER_X - 320, 140, 640, 118, 16);
   ctx.fill();
   ctx.strokeStyle = team.shirt;
   ctx.lineWidth = 2;
-  roundRect(ctx, CENTER_X - 320, 124, 640, 118, 16);
+  roundRect(ctx, CENTER_X - 320, 140, 640, 118, 16);
   ctx.stroke();
   ctx.textAlign = 'center';
   ctx.shadowColor = team.shirt;
   ctx.shadowBlur = 22;
   ctx.fillStyle = '#ffffff';
   ctx.font = `900 62px ${FONT}`;
-  ctx.fillText('GOAL!', CENTER_X, 184);
+  ctx.fillText('GOAL!', CENTER_X, 200);
   ctx.shadowBlur = 0;
   const scorer = match.lastScorerId >= 0 ? match.players[match.lastScorerId] : null;
   ctx.fillStyle = team.shirt;
   ctx.font = `800 21px ${FONT}`;
-  ctx.fillText(scorer ? `${scorer.name} scores for ${teamName(match, match.lastGoalTeam)}!` : `${teamName(match, match.lastGoalTeam)} SCORE`, CENTER_X, 212);
+  ctx.fillText(scorer ? `${scorer.name} scores for ${teamName(match, match.lastGoalTeam)}!` : `${teamName(match, match.lastGoalTeam)} SCORE`, CENTER_X, 228);
   ctx.fillStyle = '#ffffff';
   ctx.font = `800 19px ${FONT}`;
-  ctx.fillText(`${teamName(match, 0)} ${match.score[0]} — ${match.score[1]} ${teamName(match, 1)}`, CENTER_X, 234);
+  ctx.fillText(`${teamName(match, 0)} ${match.score[0]} — ${match.score[1]} ${teamName(match, 1)}`, CENTER_X, 250);
 }
 
 function drawShootoutOverlay(ctx, match) {
   if (match.state !== 'shootout' || !match.shootout) return;
   const s = match.shootout;
-  ctx.fillStyle = 'rgba(8,12,34,0.78)';
-  roundRect(ctx, CENTER_X - 330, 124, 660, 86, 14);
+  ctx.fillStyle = 'rgba(8,12,34,0.9)';
+  roundRect(ctx, CENTER_X - 330, 140, 660, 86, 14);
   ctx.fill();
   ctx.strokeStyle = '#ffe74c';
   ctx.lineWidth = 1.6;
-  roundRect(ctx, CENTER_X - 330, 124, 660, 86, 14);
+  roundRect(ctx, CENTER_X - 330, 140, 660, 86, 14);
   ctx.stroke();
   ctx.textAlign = 'center';
   ctx.fillStyle = '#ffffff';
   ctx.font = `900 30px ${FONT}`;
   const suddenDeath = s.kicks[0].length >= 5 && s.kicks[1].length >= 5;
-  ctx.fillText(suddenDeath ? 'SUDDEN DEATH PENALTIES' : 'PENALTY SHOOTOUT', CENTER_X, 158);
+  ctx.fillText(suddenDeath ? 'SUDDEN DEATH PENALTIES' : 'PENALTY SHOOTOUT', CENTER_X, 174);
   ctx.fillStyle = '#ffe74c';
   ctx.font = `800 16px ${FONT}`;
   let line = '';
@@ -1418,7 +1503,7 @@ function drawShootoutOverlay(ctx, match) {
   else if (s.lastResult === 'goal') line = 'Scored!';
   else if (s.lastResult === 'saved') line = 'Saved!';
   else if (s.lastResult === 'miss') line = 'Missed!';
-  ctx.fillText(line, CENTER_X, 186);
+  ctx.fillText(line, CENTER_X, 202);
 }
 
 // ------------------------------------------------------------------
@@ -1426,7 +1511,7 @@ function drawShootoutOverlay(ctx, match) {
 // picker, match length and difficulty.
 // ------------------------------------------------------------------
 function drawButton(ctx, r, label, selected, hover) {
-  ctx.fillStyle = selected ? '#17c3b2' : hover ? 'rgba(60,80,150,0.9)' : 'rgba(16,24,58,0.9)';
+  ctx.fillStyle = selected ? '#17c3b2' : hover ? '#3c5096' : '#10183a';
   roundRect(ctx, r.x, r.y, r.w, r.h, 10);
   ctx.fill();
   ctx.strokeStyle = selected ? '#7bf1d3' : 'rgba(160,190,255,0.55)';
@@ -1441,7 +1526,7 @@ function drawButton(ctx, r, label, selected, hover) {
 
 function drawSquadRatingsCard(ctx, team, displayName, displayShort, subLabel, x, formationIdx = 0) {
   const t = TEAMS[team];
-  ctx.fillStyle = 'rgba(8,12,34,0.88)';
+  ctx.fillStyle = '#0a1233';
   roundRect(ctx, x, 156, 300, 198, 14);
   ctx.fill();
   ctx.strokeStyle = t.shirt;
@@ -1503,7 +1588,7 @@ function drawSquadRatingsCard(ctx, team, displayName, displayShort, subLabel, x,
 // against AURORA FC, with the current round lit up.
 function drawCupLadder(ctx, ui) {
   const y = 368;
-  ctx.fillStyle = 'rgba(8,12,34,0.85)';
+  ctx.fillStyle = '#0a1233';
   roundRect(ctx, CENTER_X - 380, y, 760, 56, 12);
   ctx.fill();
   ctx.strokeStyle = 'rgba(255,231,76,0.5)';
@@ -1533,12 +1618,27 @@ function drawCupLadder(ctx, ui) {
 }
 
 function drawMenu(ctx, match, ui) {
+  // The live pitch behind the menu is dimmed hard and every
+  // menu surface is opaque, so no banner, LED word or player
+  // label from the backdrop can bleed through the panels.
   const g = ctx.createLinearGradient(0, 0, 0, VIEW_H);
-  g.addColorStop(0, 'rgba(5,8,28,0.6)');
-  g.addColorStop(0.5, 'rgba(5,8,28,0.4)');
-  g.addColorStop(1, 'rgba(5,8,28,0.8)');
+  g.addColorStop(0, 'rgba(4,7,24,0.9)');
+  g.addColorStop(0.5, 'rgba(4,7,24,0.84)');
+  g.addColorStop(1, 'rgba(4,7,24,0.94)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  // Title band: a clean opaque strip carrying the game name
+  // and its tagline, clear of the stadium art behind it.
+  const titleGrad = ctx.createLinearGradient(0, 34, 0, 150);
+  titleGrad.addColorStop(0, '#0a1233');
+  titleGrad.addColorStop(1, '#0d1a45');
+  ctx.fillStyle = titleGrad;
+  roundRect(ctx, CENTER_X - 460, 34, 920, 112, 16);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(23,195,178,0.55)';
+  ctx.lineWidth = 1.5;
+  roundRect(ctx, CENTER_X - 460, 34, 920, 112, 16);
+  ctx.stroke();
   ctx.textAlign = 'center';
   ctx.shadowColor = '#17c3b2';
   ctx.shadowBlur = 28;
@@ -1559,7 +1659,7 @@ function drawMenu(ctx, match, ui) {
     VIEW_W - 356,
   );
   // Centre card: controls and the feature list.
-  ctx.fillStyle = 'rgba(8,12,34,0.85)';
+  ctx.fillStyle = '#0a1233';
   roundRect(ctx, 376, 156, 528, 198, 14);
   ctx.fill();
   ctx.strokeStyle = 'rgba(23,195,178,0.5)';
@@ -1671,11 +1771,11 @@ function fulltimeButtonLabel(match) {
 }
 
 function drawFulltime(ctx, match, ui) {
-  ctx.fillStyle = 'rgba(5,8,28,0.66)';
+  ctx.fillStyle = 'rgba(4,7,24,0.86)';
   ctx.fillRect(0, 0, VIEW_W, VIEW_H);
   const pw = 820;
   const px = CENTER_X - pw / 2;
-  ctx.fillStyle = 'rgba(8,12,34,0.93)';
+  ctx.fillStyle = '#0a1233';
   roundRect(ctx, px, 104, pw, 442, 16);
   ctx.fill();
   ctx.strokeStyle = 'rgba(255,231,76,0.65)';
@@ -1703,11 +1803,21 @@ function drawFulltime(ctx, match, ui) {
   ctx.fillText(fulltimeVerdict(match), CENTER_X, 258);
   let y = 284;
   if (match.shootout) {
+    // A final settled from the spot says so in a gold banner,
+    // so a level scoreline still reads as a decisive win.
+    const pensWinner = match.shootout.score[0] > match.shootout.score[1] ? 0 : 1;
+    ctx.fillStyle = '#3a2f04';
+    roundRect(ctx, CENTER_X - 300, y - 18, 600, 40, 10);
+    ctx.fill();
+    ctx.strokeStyle = '#ffe74c';
+    ctx.lineWidth = 1.4;
+    roundRect(ctx, CENTER_X - 300, y - 18, 600, 40, 10);
+    ctx.stroke();
     ctx.fillStyle = '#ffe74c';
-    ctx.font = `800 16px ${FONT}`;
-    ctx.fillText(`Penalties: ${teamShort(match, 0)} ${match.shootout.score[0]} — ${match.shootout.score[1]} ${teamShort(match, 1)}`, CENTER_X, y);
-    drawPenaltyDots(ctx, match, CENTER_X, y + 18);
-    y += 44;
+    ctx.font = `900 19px ${FONT}`;
+    ctx.fillText(`${teamName(match, pensWinner)} WIN THE SHOOTOUT ${match.shootout.score[pensWinner]} — ${match.shootout.score[1 - pensWinner]} ON PENALTIES`, CENTER_X, y + 8);
+    drawPenaltyDots(ctx, match, CENTER_X, y + 38);
+    y += 58;
   }
   ctx.font = `700 14px ${FONT}`;
   if (match.scorers.length > 0) {
@@ -1732,7 +1842,7 @@ function drawFulltime(ctx, match, ui) {
   ];
   ctx.font = `700 16px ${FONT}`;
   rows.forEach((row, i) => {
-    const ry = y + 30 + i * 24;
+    const ry = y + 28 + i * 22;
     ctx.fillStyle = TEAMS[0].shirt;
     ctx.fillText(String(row[1]), CENTER_X - 160, ry);
     ctx.fillStyle = '#f4fbff';
@@ -1744,7 +1854,7 @@ function drawFulltime(ctx, match, ui) {
   if (pom) {
     ctx.fillStyle = '#ffe74c';
     ctx.font = `800 16.5px ${FONT}`;
-    ctx.fillText(`★ Player of the match: ${pom.name} (${teamName(match, pom.team)} #${pom.num} · rating ${pom.rating}) — ${pom.goals} goals · ${pom.savesMade} saves · ${pom.tacklesWon} tackles`, CENTER_X, y + 30 + rows.length * 24 + 8);
+    ctx.fillText(`★ Player of the match: ${pom.name} (${teamName(match, pom.team)} #${pom.num} · rating ${pom.rating}) — ${pom.goals} goals · ${pom.savesMade} saves · ${pom.tacklesWon} tackles`, CENTER_X, y + 28 + rows.length * 22 + 6);
   }
   ctx.fillStyle = ui.hover === 'again' ? '#2ee6c8' : '#17c3b2';
   roundRect(ctx, AGAIN_BTN.x, AGAIN_BTN.y, AGAIN_BTN.w, AGAIN_BTN.h, 12);
@@ -1755,6 +1865,11 @@ function drawFulltime(ctx, match, ui) {
   ctx.fillStyle = 'rgba(244,251,255,0.7)';
   ctx.font = `600 12.5px ${FONT}`;
   ctx.fillText('or press Enter / R', CENTER_X, AGAIN_BTN.y + AGAIN_BTN.h + 22);
+  ctx.fillStyle = '#070d2b';
+  ctx.fillRect(0, VIEW_H - 30, VIEW_W, 30);
+  ctx.fillStyle = 'rgba(244,251,255,0.88)';
+  ctx.font = `600 12.5px ${FONT}`;
+  ctx.fillText('WASD move · Mouse aim · Hold Click/Space shoot · X pass · Z through ball · V chip · E momentum · Shift sprint · C slide tackle · Q switch · P pause · R restart · M mute', CENTER_X, VIEW_H - 10);
 }
 
 function drawPause(ctx) {
@@ -1784,12 +1899,14 @@ export function drawScene(ctx, match, ui) {
   const sorted = match.players.slice().sort((a, b) => a.y - b.y);
   for (const p of sorted) drawDetailedPlayerKit(ctx, p, match, ui.now);
   drawBallWithSpeedStreaks(ctx, match);
+  drawAllNameplates(ctx, match, ui.now);
   drawSaveSparkleBurst(ctx, match);
   drawConfetti(ctx, match);
   ctx.restore();
-  // The menu carries its own title and controls line, so the
-  // match HUD stays out of its way.
-  if (match.state !== 'menu') drawHud(ctx, match, ui);
+  // The menu and the full-time panel each carry their own
+  // title, score and controls line, so the match HUD stays
+  // out of their way instead of ghosting behind them.
+  if (match.state !== 'menu' && match.state !== 'fulltime') drawHud(ctx, match, ui);
   drawCountdown(ctx, match);
   drawGoalOverlay(ctx, match);
   drawShootoutOverlay(ctx, match);

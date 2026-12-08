@@ -1,11 +1,14 @@
 // Neon Rooftop Five — a five-a-side soccer game played on a neon-lit
-// rooftop pitch high above a night city. A broadcast camera zooms in
-// on the action near the goals; named, rated players in full kits
-// contest friendlies or a three-round Cup Run (quarter-final,
-// semi-final, final) where drawn ties go to penalty shootouts.
-// Formations, fouls and free kicks, momentum surges, through balls,
-// chips and diving keepers round out the match, all drawn on one
-// canvas with synthesized WebAudio sound.
+// rooftop pitch high above a night city. A broadcast camera eases
+// toward the action near the goals while keeping the whole goal,
+// net and diving keeper in frame, under a clean solid scoreboard
+// header. Named, rated players in full kits — their nameplates
+// stacking tidily in crowded boxes — contest friendlies or a
+// three-round Cup Run (quarter-final, semi-final, final) where
+// drawn ties go to penalty shootouts. Formations, fouls and free
+// kicks, momentum surges, through balls, chips and diving keepers
+// round out the match, all drawn on one canvas with synthesized
+// WebAudio sound.
 //
 // Run it for real: serve the game folder with any static file server
 // and open index.html in a desktop browser, then play with the
